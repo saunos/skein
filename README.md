@@ -1,0 +1,139 @@
+# @saunos/effects
+
+TypeScript utilities for Bun. The package has two entry points:
+
+| import path | contents |
+| --- | --- |
+| `@saunos/effects/effect` | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
+| `@saunos/effects/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`. |
+
+The two entry points are independent. Neither one imports the other. The exports are the TypeScript source, so there is no build step.
+
+```sh
+bun install
+bun test
+bun run typecheck   # tsc 7.1 beta
+bun run example     # examples/basic.ts
+```
+
+An example app that uses both entry points is in the sibling directory `../eff-app`.
+
+## Effects
+
+A tiny prototype of algebraic effects for TypeScript, modelled on [corophage](https://corophage.rs/). Programs are generators that `yield*` effects. Handlers decide what each effect means, and either `resume` the program with a value or `cancel` it.
+
+```ts
+const Ask = effect("Ask")<string, number>(); // payload string, resumes with number
+const Log = effect("Log")<string>();         // resumes with void
+
+const prog = program(function* () {
+  const age = yield* Ask("age?");
+  yield* Log(`age is ${age}`);
+  return age * 2;
+}); // Program<Ask | Log, number>
+
+prog
+  .handle(Ask, () => resume(21))
+  .handle(Log, (m) => (console.log(m), resume()))
+  .run(); // 42; .run() is a type error until every effect is handled
+```
+
+- `cancel(x)` aborts the program, runs its `finally` blocks, and makes `run()` return `x`. The result type widens to `R | X`.
+- `handleAll({ Tag: handler, ... })` attaches several handlers at once.
+- If a handler throws, the error is thrown inside the program at the `yield*` site.
+- A partially handled program is iterable. `yield* sub` inside another program forwards `sub`'s unhandled effects to the outer handlers.
+
+### Arguments
+
+Generator parameters become program arguments. Attach handlers once, then give the arguments when you run it:
+
+```ts
+const askTwice = program(function* (q: string, times: number) { ... })
+  .handle(Ask, (q) => resume(q.length)); // Program<Log, number, [q: string, times: number]>
+
+askTwice.handle(Log, ...).run("abc", 2);
+
+// nesting: bind the arguments with .with(), then yield*
+const parent = program(function* (who: string) {
+  return yield* askTwice.with(who, 2);   // Log flows up into parent's effects
+});
+```
+
+`yield* askTwice` without `.with()` is a compile error. Programs whose parameters are all optional can be nested directly.
+
+### Async
+
+Programs are always sync generators. Waiting on a promise is itself an effect, `Await`:
+
+```ts
+const prog = program(function* () {
+  const res = yield* awaitP(() => fetch(url)); // Response
+  return res.status;
+});
+await prog.runAsync();                              // really awaits
+prog.handle(Await, () => resume(fakeResponse)).run(); // or mock it; fetch is never called
+```
+
+- `awaitP` takes a function that starts the work, not a promise. A promise would already be running when the effect is performed. With a function, the work starts only if the interpreter calls it: `runAsync()` does, a mock doesn't.
+- `runAsync()` interprets `Await` effects. A rejected promise is thrown inside the program at the `yield*` site.
+- An async handler counts as an `Await` in the program's type, so `.run()` on such a program is a compile error and only `runAsync()` is allowed.
+- Nested programs can have async handlers. The promise is yielded upward as an `Await` effect, and the outermost `runAsync()` awaits it.
+
+`.handle(Await, ...)` catches *every* await in the program. To intercept one specific operation, declare a named effect for it, and give it an async handler in production:
+
+```ts
+const Fetch = effect("Fetch")<string, Response>();
+
+const prog = program(function* () {
+  const res = yield* Fetch("https://api/users");   // what to do, not a running promise
+  return yield* awaitP(() => res.json());          // a plain await, not intercepted
+});
+
+prog.handle(Fetch, async (url) => resume(await fetch(url))).runAsync(); // production
+prog.handle(Fetch, () => resume(Response.json([]))).runAsync();         // test: no network
+```
+
+## Concurrency
+
+Structured concurrency for TypeScript, on top of `AbortSignal` and explicit resource management (`using` and `await using`).
+
+The rule of structured concurrency: a task cannot live longer than the block that started it. Trio calls this a "nursery". Kotlin has `coroutineScope`, and Java has `StructuredTaskScope`.
+
+### Scope
+
+A `Scope` is a task group. When you leave a block that has `await using scope`, the scope cancels all tasks that still run. Then it waits for them to stop.
+
+```ts
+import { Scope, sleep } from "@saunos/effects/concurrency";
+
+{
+  await using scope = new Scope("work");
+  scope.spawn("poll", async (task) => {
+    while (await sleep(1000, task.signal)) await poll();
+  });
+  scope.spawn("serve", (task) => serve(task.signal));
+  await untilShutdown();
+} // here, both tasks are cancelled and finished
+```
+
+- If a task throws an error, the scope cancels the other tasks. Disposal of the scope then throws the first error again.
+- `scope.child(name)` makes a nested scope. The parent cancels the child, and an error in the child cancels the parent.
+- `task.cancel()` cancels one task. The scope continues.
+- Cancellation is cooperative. Give `task.signal` to each operation that can wait.
+
+### Channel
+
+A `Channel<T>` is a bounded async FIFO queue, similar to a Go channel.
+
+- `send(value, signal?)` waits while the queue is full. This gives backpressure. It returns `false` if the channel closes or the signal aborts.
+- `take(signal?)` waits while the queue is empty. It returns `CLOSED` after the channel closes and is empty, or if the signal aborts.
+- `trySend(value)` does not wait. It returns `false` if the queue is full.
+- `close()` stops new values. Consumers can still read the values in the buffer.
+- `for await (const value of channel)` reads until the channel is closed and empty.
+- `using channel = new Channel(n)` closes the channel at the end of the block.
+
+### Helpers
+
+- `sleep(ms, signal?)` returns `true` after `ms`. It returns `false` immediately when the signal aborts. It never rejects.
+- `onAbort(signal, fn)` adds an abort listener. Dispose the result to remove the listener.
+- `hold(map, key, value)` adds an entry to a `Map`. Dispose the result to remove the entry.

@@ -1,0 +1,287 @@
+import { expect, test } from "bun:test";
+import { Await, awaitP, cancel, effect, program, resume } from "../src/effect.ts";
+
+const Ask = effect("Ask")<string, number>();
+const Log = effect("Log")<string>();
+const Fail = effect("Fail")<string, never>();
+const Tick = effect("Tick")();
+
+const greet = program(function* () {
+  const age = yield* Ask("age?");
+  yield* Log(`age is ${age}`);
+  return age * 2;
+});
+
+test("resumes with handler values", () => {
+  const logs: string[] = [];
+  const result = greet
+    .handle(Ask, (q) => resume(q.length))
+    .handle(Log, (msg) => {
+      logs.push(msg);
+      return resume();
+    })
+    .run();
+  expect(result).toBe(8);
+  expect(logs).toEqual(["age is 4"]);
+});
+
+test("same program, different interpretation", () => {
+  const result = greet
+    .handleAll({ Ask: () => resume(21), Log: () => resume() })
+    .run();
+  expect(result).toBe(42);
+});
+
+test("cancel short-circuits and runs finally", () => {
+  let cleaned = false;
+  const prog = program(function* () {
+    try {
+      yield* Fail("boom");
+      return "unreachable";
+    } finally {
+      cleaned = true;
+    }
+  });
+  const result: string = prog.handle(Fail, (msg) => cancel(`failed: ${msg}`)).run();
+  expect(result).toBe("failed: boom");
+  expect(cleaned).toBe(true);
+});
+
+test("handler errors are thrown at the perform site", () => {
+  const prog = program(function* () {
+    try {
+      return yield* Ask("x");
+    } catch (e) {
+      return -1;
+    }
+  });
+  const result = prog
+    .handle(Ask, () => {
+      throw new Error("nope");
+    })
+    .run();
+  expect(result).toBe(-1);
+});
+
+test("async handlers via runAsync", async () => {
+  const result = await greet
+    .handle(Ask, async () => {
+      await Bun.sleep(1);
+      return resume(5);
+    })
+    .handle(Log, () => resume())
+    .runAsync();
+  expect(result).toBe(10);
+});
+
+test("async handler under sync run is a type error (and throws)", () => {
+  const prog = greet.handle(Ask, async () => resume(1)).handle(Log, () => resume());
+  // @ts-expect-error — async handler adds AwaitEffect, so only runAsync() is allowed.
+  expect(() => prog.run()).toThrow(/runAsync/);
+});
+
+test("awaitP: programs await promises as an effect", async () => {
+  const prog = program(function* () {
+    const a = yield* awaitP(() => Promise.resolve(20));
+    const b = yield* Ask("b?");
+    return a + b;
+  });
+  const result: number = await prog.handle(Ask, () => resume(22)).runAsync();
+  expect(result).toBe(42);
+});
+
+test("awaitP: rejection is thrown at the yield* site", async () => {
+  const prog = program(function* () {
+    try {
+      return yield* awaitP(() => Promise.reject(new Error("net down")));
+    } catch (e) {
+      return (e as Error).message;
+    }
+  });
+  expect(await prog.runAsync()).toBe("net down");
+});
+
+test("Await mock resumes without starting the work", () => {
+  let started = false;
+  const prog = program(function* () {
+    return yield* awaitP(() => {
+      started = true;
+      return Promise.resolve("real");
+    });
+  });
+  expect(prog.handle(Await, () => resume("mocked")).run()).toBe("mocked");
+  expect(started).toBe(false);
+});
+
+test("named effect intercepts one operation; other awaits still run", async () => {
+  const Fetch = effect("Fetch")<string, Response>();
+  const prog = program(function* () {
+    const res = yield* Fetch("https://api.example/users");
+    return yield* awaitP(() => res.json() as Promise<string[]>);
+  });
+  const seen: string[] = [];
+  const result = await prog
+    .handle(Fetch, (url) => (seen.push(url), resume(Response.json(["ada"]))))
+    .runAsync();
+  expect(result).toEqual(["ada"]);
+  expect(seen).toEqual(["https://api.example/users"]);
+  // @ts-expect-error — json() is still an Await, so only runAsync() is allowed.
+  () => prog.handle(Fetch, () => resume(Response.json([]))).run();
+});
+
+test("nested program with async handler works under runAsync", async () => {
+  const logs: string[] = [];
+  const inner = greet.handle(Ask, async (q) => {
+    await Bun.sleep(1);
+    return resume(q.length);
+  });
+  const outer = program(function* () {
+    const x = yield* inner;
+    return x + 1;
+  });
+  const result = await outer.handle(Log, (m) => (logs.push(m), resume())).runAsync();
+  expect(result).toBe(9);
+  expect(logs).toEqual(["age is 4"]);
+});
+
+test("nested async handler can cancel and reject", async () => {
+  const inner = greet.handle(Ask, async () => cancel("no age" as const));
+  const outer = program(function* () {
+    return yield* inner;
+  });
+  expect(await outer.handle(Log, () => resume()).runAsync()).toBe("no age");
+
+  const failing = program(function* () {
+    try {
+      return yield* greet.handle(Ask, async () => {
+        throw new Error("lookup failed");
+      });
+    } catch (e) {
+      return (e as Error).message;
+    }
+  });
+  expect(await failing.handle(Log, () => resume()).runAsync()).toBe("lookup failed");
+});
+
+test("outer cancel runs nested program's finally", () => {
+  const order: string[] = [];
+  const inner = program(function* () {
+    try {
+      yield* Fail("stop");
+    } finally {
+      order.push("inner finally");
+    }
+  });
+  const outer = program(function* () {
+    yield* inner;
+    return "unreachable";
+  });
+  expect(outer.handle(Fail, (m) => cancel(m)).run()).toBe("stop");
+  expect(order).toEqual(["inner finally"]);
+});
+
+test("nested programs forward unhandled effects outward", () => {
+  const logs: string[] = [];
+  // Inner scope handles Ask locally; Log escapes to the outer handler.
+  const inner = greet.handle(Ask, () => resume(1));
+  const outer = program(function* () {
+    const a = yield* inner;
+    yield* Tick();
+    const b = yield* inner;
+    return a + b;
+  });
+  let ticks = 0;
+  const result = outer
+    .handle(Log, (m) => (logs.push(m), resume()))
+    .handle(Tick, () => (ticks++, resume()))
+    .run();
+  expect(result).toBe(4);
+  expect(ticks).toBe(1);
+  expect(logs).toEqual(["age is 1", "age is 1"]);
+});
+
+test("stateful handler via closure (state effect)", () => {
+  const Get = effect("Get")<void, number>();
+  const Put = effect("Put")<number>();
+  const counter = program(function* () {
+    for (let i = 0; i < 3; i++) yield* Put((yield* Get()) + 1);
+    return yield* Get();
+  });
+  let state = 10;
+  const result = counter
+    .handle(Get, () => resume(state))
+    .handle(Put, (n) => ((state = n), resume()))
+    .run();
+  expect(result).toBe(13);
+});
+
+test("type-level checks", () => {
+  // @ts-expect-error — Log is still unhandled, so run() is not callable.
+  () => greet.handle(Ask, () => resume(1)).run();
+  // @ts-expect-error — Ask must resume with a number.
+  () => greet.handle(Ask, () => resume("nope"));
+  // @ts-expect-error — Tick is not an effect of this program.
+  () => greet.handle(Tick, () => resume());
+});
+
+const askTwice = program(function* (q: string, times: number) {
+  let sum = 0;
+  for (let i = 0; i < times; i++) sum += yield* Ask(q);
+  yield* Log(`sum=${sum}`);
+  return sum;
+}).handle(Ask, (q) => resume(q.length));
+
+test("program arguments: handlers attached once, args given at run", () => {
+  const logs: string[] = [];
+  const handled = askTwice.handle(Log, (m) => (logs.push(m), resume()));
+  expect(handled.run("abc", 2)).toBe(6);
+  expect(handled.run("a", 3)).toBe(3);
+  expect(logs).toEqual(["sum=6", "sum=3"]);
+});
+
+test("program arguments: runAsync takes args too", async () => {
+  const prog = program(function* (url: string) {
+    return yield* awaitP(() => Promise.resolve(url.toUpperCase()));
+  });
+  expect(await prog.runAsync("x")).toBe("X");
+});
+
+test("nested programs with arguments via .with()", () => {
+  const logs: string[] = [];
+  const parent = program(function* (who: string) {
+    const a = yield* askTwice.with(who, 2);
+    const b = yield* askTwice.with("hello", 1);
+    return a + b;
+  });
+  const result: number = parent.handle(Log, (m) => (logs.push(m), resume())).run("Martin");
+  expect(result).toBe(17);
+  expect(logs).toEqual(["sum=12", "sum=5"]);
+});
+
+test("optional parameters can be omitted", () => {
+  const prog = program(function* (n: number = 7) {
+    return n;
+  });
+  expect(prog.run()).toBe(7);
+  expect(prog.run(1)).toBe(1);
+  const nested = program(function* () {
+    return yield* prog;
+  });
+  expect(nested.run()).toBe(7);
+});
+
+test("type-level checks: arguments", () => {
+  const handled = askTwice.handle(Log, () => resume());
+  // @ts-expect-error — missing arguments.
+  () => handled.run("a");
+  // @ts-expect-error — wrong argument type.
+  () => handled.run("a", "2");
+  // @ts-expect-error — Log unhandled, even though args are pending (phantom E brand).
+  () => askTwice.run("a", 1);
+  program(function* () {
+    // @ts-expect-error — must bind arguments with .with() before yield*.
+    yield* askTwice;
+  });
+  // @ts-expect-error — .with() arguments are checked.
+  () => askTwice.with(1, 1);
+});
