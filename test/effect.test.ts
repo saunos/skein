@@ -222,6 +222,8 @@ test("type-level checks", () => {
   () => greet.handle(Ask, () => resume("nope"));
   // @ts-expect-error — Tick is not an effect of this program.
   () => greet.handle(Tick, () => resume());
+  // @ts-expect-error — undefined in handleAll does not handle Log.
+  () => greet.handleAll({ Ask: () => resume(1), Log: undefined }).run();
 });
 
 const askTwice = program(function* (q: string, times: number) {
@@ -431,6 +433,38 @@ describe("cancelling a run with an AbortSignal", () => {
       return yield* currentSignal();
     });
     expect((await prog.runAsync()).aborted).toBe(false);
+  });
+
+  test("a rejecting async handler after a sync abort does not produce an unhandled rejection", async () => {
+    const controller = new AbortController();
+    const prog = program(function* () {
+      controller.abort("sync");
+      return yield* Ask("x");
+    }).handle(Ask, async () => {
+      await Bun.sleep(1);
+      throw new Error("late handler failure");
+    });
+    const error = await prog.runAsyncWith({ signal: controller.signal }).catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    await Bun.sleep(15); // bun test fails the run on an unhandled rejection
+  });
+
+  test("an unhandled effect inside a finally block still runs outer finally blocks", () => {
+    const order: string[] = [];
+    const prog = program(function* () {
+      try {
+        try {
+          yield* Fail("stop");
+        } finally {
+          order.push("inner finally");
+          yield* Tick();
+        }
+      } finally {
+        order.push("outer finally");
+      }
+    }).handle(Fail, (m) => cancel(m));
+    expect(() => (prog as any).run()).toThrow(/Tick/);
+    expect(order).toEqual(["inner finally", "outer finally"]);
   });
 });
 

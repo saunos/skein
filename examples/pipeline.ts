@@ -13,7 +13,7 @@
 import { CLOSED, Channel, defer, scoped, sleep, spawn, use } from "../src/concurrency/index.ts";
 import { awaitP, effect, program, resume } from "../src/effect.ts";
 
-/** Report progress. The handler table of `scoped` decides where the text goes. */
+/** Report progress. Attached with `.handle(Log, ...)` when running the pipeline. */
 const Log = effect("Log")<string>();
 
 /** What the producer got into the queue. */
@@ -54,7 +54,7 @@ const consume = (queue: Channel<number>) =>
     return seen;
   });
 
-const pipeline = scoped("pipeline", { Log: (line) => (console.log(line), resume()) }, function* () {
+const pipeline = scoped("pipeline", function* () {
   const queue = new Channel<number>(10);
   const consumer = yield* spawn("consumer", consume(queue));
   yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
@@ -67,7 +67,7 @@ const pipeline = scoped("pipeline", { Log: (line) => (console.log(line), resume(
   return consumer;
 });
 
-const consumer = await pipeline.runAsync();
+const consumer = await pipeline.handle(Log, (line) => (console.log(line), resume())).runAsync();
 const sent = stats.sent;
 const seen = await consumer.result;
 const lost = sent - seen.length;

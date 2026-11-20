@@ -2,11 +2,11 @@
  * Structured concurrency as effects.
  *
  * A program asks for scope operations (`spawn`, `join`, `use`, `defer`,
- * `child`) as effects, and `scoped(name, handlers, body)` interprets them
- * with a `Scope`. So the body says *what* runs concurrently, and `scoped`
- * decides *where* it runs and when it stops.
+ * `child`) as effects, and `scoped(name, body)` interprets them with a `Scope`.
+ * So the body says *what* runs concurrently, and `scoped` decides *where* it
+ * runs and when it stops.
  *
- *   const pipeline = scoped("pipeline", { Log: (m) => resume(console.log(m)) }, function* () {
+ *   const pipeline = scoped("pipeline", function* () {
  *     const queue = new Channel<number>(10);
  *     const consumer = yield* spawn("consumer", consume.with(queue));
  *     yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
@@ -14,37 +14,48 @@
  *     yield* spawn("producer", produce.with(queue)); // 1. stop the producer
  *     yield* awaitP((signal) => sleep(1000, signal));
  *   });
- *   await pipeline.runAsyncWith({ signal });
+ *   await pipeline.handle(Log, (m) => (console.log(m), resume())).runAsyncWith({ signal });
  *
- * The rules:
+ * Effects of spawned programs (and `child` handles) bubble out into the type
+ * of `scoped` alongside the body's own effects. Attach handlers normally with
+ * `.handle()` or `.handleAll()` on `scoped` or on any enclosing `Program`:
+ *
+ * - Both the body and every spawned program see the enclosing handlers
+ *   (a spawned program's own `.handle()` handlers still run first).
+ * - If an enclosing handler returns `cancel(value)` inside a spawned task,
+ *   the scope aborts and unwinds all siblings and resources, and the cancel
+ *   routes cleanly back to the owning `.handle()` frame.
  * - When the body ends, the scope unwinds its stack in LIFO order (see `Scope`).
  * - A task that fails aborts the scope. The body stops at its next await, the
  *   scope unwinds, and the run fails with the error of the task.
  * - A cancel of the run cancels the scope at once (a hard stop). Then the
  *   scope unwinds, and the run rejects with `CancelledError`.
- * - A task that ends with `CancelledError` is not a failure of the scope.
- *
- * The limit: a spawned program runs on its own `runAsyncWith`, so it cannot
- * get to handlers that the parent attached with `.handle()`. It gets only the
- * handler table of `scoped`. The types make a spawned program with an effect
- * that the table does not handle a compile error.
+ * - A task that ends with `CancelledError` after being cancelled is not a
+ *   failure of the scope.
  */
 
 import {
   Await,
+  CancelToFrame,
   CancelledError,
   Program,
   awaitP,
   cancel,
+  cancelToFrame,
+  captureHandlers,
+  catchExternalCancel,
   currentSignal,
   effect,
   resume,
   settleOrAbort,
+  withHandlerEnv,
   type AnyEffect,
   type AwaitEffect,
   type AwaitThunk,
-  type CancelOfHandler,
+  type BoundHandler,
+  type Control,
   type Effect,
+  type HandlerEnv,
   type Handlers,
 } from "../effect.ts";
 import { Scope, onAbort, type Task } from "./scope.ts";
@@ -53,26 +64,37 @@ import { Scope, onAbort, type Task } from "./scope.ts";
 // The effects
 // ---------------------------------------------------------------------------
 
-/** All scope effects have a tag with this prefix. */
-type ScopeTag = `eff/scope/${string}`;
+const SCOPE_PREFIX = "eff/scope/";
 
-/** The payload of `spawn`. It keeps `E`, so that `scoped` can check the effects of the program. */
+/** All scope effects have a tag with this prefix. */
+type ScopeTag = `${typeof SCOPE_PREFIX}${string}`;
+
+/** The payload of `spawn`. It keeps `E`, so that `scoped` can bubble the effects of spawned programs outward. */
 export interface SpawnRequest<E extends AnyEffect, R> {
   readonly name: string;
   readonly program: Program<E, R, []>;
 }
 
 /** Start a program as a task of the scope. `E` is the effects of that program. */
-export type SpawnEffect<E extends AnyEffect = AnyEffect, R = unknown> = Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>>;
+export interface SpawnEffect<E extends AnyEffect = AnyEffect, R = unknown>
+  extends Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>> {}
 /** Put a resource on the stack of the scope. */
 export type UseEffect<T = unknown> = Effect<"eff/scope/use", T, T>;
 /** Put a cleanup step on the stack of the scope. */
 export type DeferEffect = Effect<"eff/scope/defer", () => PromiseLike<void> | void, void>;
 /** Make a nested scope for code that is not an effect. `E` is the effects of the programs that it spawns. */
-export type ChildEffect<E extends AnyEffect = AnyEffect> = Effect<"eff/scope/child", string, ScopeHandle<E>>;
+export interface ChildEffect<E extends AnyEffect = AnyEffect>
+  extends Effect<"eff/scope/child", string, ScopeHandle<E>> {}
+
+/** Scope effects whose nested spawns and child handles are bounded to effects in `E` (plus Await and scope effects). */
+export type ScopeEffectOf<E extends AnyEffect = never> =
+  | SpawnEffect<E | AwaitEffect | ScopeEffectOf<E>, any>
+  | UseEffect<any>
+  | DeferEffect
+  | ChildEffect<E>;
 
 /** Any scope effect. */
-export type ScopeEffect = SpawnEffect<any, any> | UseEffect<any> | DeferEffect | ChildEffect<any>;
+export type ScopeEffect = ScopeEffectOf<any>;
 
 /**
  * A nested scope, for code that is not an effect (a request handler, a
@@ -82,8 +104,8 @@ export type ScopeEffect = SpawnEffect<any, any> | UseEffect<any> | DeferEffect |
 export interface ScopeHandle<E extends AnyEffect> {
   readonly name: string;
   readonly signal: AbortSignal;
-  /** Start `program` as a task of this scope. It uses the handler table of the `scoped` that made the handle. */
-  spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffect, R, []>): Task<R>;
+  /** Start `program` as a task of this scope. It uses the enclosing handlers of `scoped`. */
+  spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>;
   cancel(reason?: unknown): void;
 }
 
@@ -96,7 +118,8 @@ const ChildDef = effect("eff/scope/child")<string, ScopeHandle<AnyEffect>>();
 
 /**
  * Start `program` as a task of the enclosing scope, and get its `Task`.
- * The program runs concurrently with the body, with the handler table of the scope.
+ * The program runs concurrently with the body, inheriting the enclosing
+ * `.handle()` handlers of `scoped` (after the program's own handlers).
  * Throws at the `yield*` if the scope is closing or cancelled.
  */
 export function spawn<E extends AnyEffect, R>(name: string, program: Program<E, R, []>): SpawnEffect<E, R> {
@@ -120,8 +143,8 @@ export function defer(onDispose: () => PromiseLike<void> | void): DeferEffect {
 
 /**
  * Make a nested scope, and get a handle to it for code that is not an
- * effect. `E` is the effects of the programs that the handle spawns. The
- * handler table of `scoped` must handle them.
+ * effect. `E` is the effects of the programs that the handle spawns; those
+ * effects bubble out of `scoped` so enclosing `.handle()` calls cover them.
  */
 export function child<E extends AnyEffect = never>(name: string): ChildEffect<E> {
   return ChildDef(name) as unknown as ChildEffect<E>;
@@ -140,28 +163,11 @@ export function child<E extends AnyEffect = never>(name: string): ChildEffect<E>
 type Spawned<E> =
   E extends SpawnEffect<infer C, any> ? C | Spawned<C> : E extends ChildEffect<infer C> ? C | Spawned<C> : never;
 
-/** The effects that the handler table may handle: everything except Await and the scope effects. */
-type TableEffects<E extends AnyEffect> = Exclude<E | Spawned<E>, AwaitEffect | { tag: ScopeTag }>;
-
-/** Effects of spawned programs that nothing handles: Await, the scope effects and the table are excluded. */
-type Uncovered<E, H> = Exclude<Spawned<E>, AwaitEffect | { tag: ScopeTag } | { tag: keyof H }>;
-
 /**
- * The rest parameters of `scoped`: none if the table covers every spawned
- * program. Else one more required parameter, so the call fails to compile
- * ("Expected 4 arguments, but got 3", with the note "Arguments for the rest
- * parameter 'missing_handlers_for_spawned_effects' were not provided"). The
- * type of that parameter names the missing tags.
- *
- * Why not a constraint on `handlers` (`H & Check<H>`): `H` is inferred from
- * that argument, so a check on the same argument breaks the inference.
+ * What a `scoped` program needs from outer handlers: every effect of the body
+ * and of every spawned program / child handle, minus scope effects, plus Await.
  */
-type CheckCovered<E, H> = [Uncovered<E, H>] extends [never]
-  ? []
-  : [tags: Uncovered<E, H>["tag"]];
-
-/** What a `scoped` program still needs: the body's effects that the table does not handle, plus Await. */
-type ScopedEffects<E extends AnyEffect, H> = Exclude<E, AwaitEffect | { tag: ScopeTag } | { tag: keyof H }> | AwaitEffect;
+type ScopedEffects<E extends AnyEffect> = Exclude<E | Spawned<E>, AwaitEffect | { tag: ScopeTag }> | AwaitEffect;
 
 // ---------------------------------------------------------------------------
 // `scoped`
@@ -176,11 +182,10 @@ const SHIELDED: AbortSignal = new AbortController().signal;
 /**
  * Make a program that runs `body` in a new `Scope` called `name`.
  *
- * `handlers` is one handler table, for the body and for every program that
- * is spawned in the scope (also from `child` handles). The body's own
- * effects that the table does not handle stay in the result type, for outer
- * handlers. A spawned program cannot reach outer handlers, so each effect
- * that it performs must be in the table; else the call does not compile.
+ * The body and every program spawned in the scope (also from `child` handles)
+ * inherit the handlers attached with `.handle()` / `.handleAll()` on this
+ * program or any enclosing program. Effects of spawned programs bubble out
+ * into the result type alongside the body's own effects.
  *
  * Each run makes its own scope. When the body ends (it returns, throws, or
  * is stopped), the scope unwinds. If a task failed, the error of the task
@@ -189,61 +194,91 @@ const SHIELDED: AbortSignal = new AbortController().signal;
  *
  * The result is an async program: run it with `runAsync` / `runAsyncWith`.
  */
-export function scoped<E extends AnyEffect, R, H extends Handlers<TableEffects<E>>>(
+export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
   name: string,
-  handlers: H,
-  body: () => Generator<E, R, unknown>,
-  ...missing_handlers_for_spawned_effects: CheckCovered<E, H>
-): Program<ScopedEffects<E, H>, R | CancelOfHandler<H[keyof H]>, []> {
-  const table = handlers as Record<string, AnyHandlerFn>;
-  return new Program(function* () {
+  body: (...args: Args) => Generator<E, R, unknown>,
+): Program<ScopedEffects<E>, R, Args> {
+  return new Program(function* (...args: Args) {
+    // Capture all enclosing `.handle()` / `.handleAll()` handlers (innermost
+    // wins), excluding `Await` and outer `eff/scope/*` handlers so nested
+    // scopes do not leak each other's internal handlers.
+    const captured = yield* captureHandlers();
+    const env = new Map<string, BoundHandler>();
+    for (const [tag, bound] of captured) {
+      if (tag !== Await.tag && !tag.startsWith(SCOPE_PREFIX)) env.set(tag, bound);
+    }
+
     // The signal of the run. Inside an outer `scoped`, it is the signal that
     // the outer Await handler gives, so an outer interrupt reaches us too.
     const runSignal = yield* currentSignal();
     const scope = new Scope(name);
+    let interrupted = false;
+    let awaitInFlight = false;
     // Rule: a cancel of the run is a hard stop. All tasks see it at once.
-    const stopOnRunAbort = onAbort(runSignal, () => scope.cancel(runSignal.reason));
+    // If an await is currently in flight, the outer driver is about to unwind
+    // us, so mark `interrupted` synchronously so body cleanup is shielded.
+    const stopOnRunAbort = onAbort(runSignal, () => {
+      if (awaitInFlight) interrupted = true;
+      scope.cancel(runSignal.reason);
+    });
     // One signal for the body's awaits: the run, or a task failure.
     const interruptSignal = AbortSignal.any([runSignal, scope.signal]);
-    let interrupted = false;
 
     /**
      * The Await handler of the body. It is how a task failure interrupts the
      * body: each await races `interruptSignal`, and if the signal wins, the
      * handler cancels the body with INTERRUPTED. The body then unwinds, and
-     * its cleanup awaits come back here.
-     *
-     * Those cleanup awaits are shielded (no race, a signal that never
-     * aborts), else each of them would be interrupted again. The handler
-     * knows that the body unwinds in two cases: it interrupted the body
-     * itself, or the run signal aborted (then the driver unwinds the run).
-     * In the second case, an await that the body starts after the abort
-     * but before the driver stops it is not cancelled. The driver abandons it.
+     * its cleanup awaits come back here and run shielded.
      */
-    const awaitHandler = async (start: AwaitThunk) => {
-      if (interrupted || runSignal.aborted) return resume(await start(SHIELDED));
-      const settled = await settleOrAbort(start, interruptSignal);
-      if (settled.kind === "aborted") {
+    const awaitHandler = (
+      start: AwaitThunk,
+    ): Control<unknown, typeof INTERRUPTED> | Promise<Control<unknown, typeof INTERRUPTED>> => {
+      if (interrupted) return (async () => resume(await start(SHIELDED)))();
+      if (runSignal.aborted) {
+        // Yield an already-settled promise without starting `start`, so the
+        // outer driver observes the abort and raises its cleanup shield before
+        // the body's `finally` blocks run.
+        interrupted = true;
+        return Promise.resolve(cancel(INTERRUPTED));
+      }
+      if (scope.signal.aborted) {
         interrupted = true;
         return cancel(INTERRUPTED);
       }
-      if (settled.kind === "throw") throw settled.value;
-      return resume(settled.value);
+      awaitInFlight = true;
+      return settleOrAbort(start, interruptSignal).then((settled) => {
+        awaitInFlight = false;
+        if (settled.kind === "aborted" || (settled.kind === "throw" && settled.value instanceof CancelToFrame)) {
+          interrupted = true;
+          return cancel(INTERRUPTED);
+        }
+        if (settled.kind === "throw") throw settled.value;
+        return resume(settled.value);
+      });
     };
 
-    const inner = new Program<AnyEffect, unknown>(body).handleAll({
-      ...table,
-      ...scopeHandlers(scope, table),
-      [Await.tag]: awaitHandler,
-    } as Handlers<AnyEffect>);
+    // Layer `awaitHandler` outside `bodyProg` (which holds `env`) so that
+    // async handlers from outer `.handle()` calls are also interrupted if a
+    // sibling task fails.
+    const bodyProg = withHandlerEnv(
+      new Program<AnyEffect, unknown>(() => body(...args)).handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>),
+      env,
+    );
+    const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
+      return yield* bodyProg;
+    }).handle(Await, awaitHandler);
 
     // Set if the body throws, so that a dispose error can carry it.
     let bodyFailure: { error: unknown } | undefined;
+    let interruptedError: CancelledError | undefined;
     try {
       const result = yield* inner;
       // Interrupted without a task failure: only a run cancel aborts the
       // scope, and the dispose below then throws nothing.
-      if (result === INTERRUPTED) throw new CancelledError(scope.signal.reason);
+      if (result === INTERRUPTED) {
+        interruptedError = new CancelledError(scope.signal.reason);
+        throw interruptedError;
+      }
       return result;
     } catch (error) {
       bodyFailure = { error };
@@ -252,13 +287,25 @@ export function scoped<E extends AnyEffect, R, H extends Handlers<TableEffects<E
       const disposed = yield* disposeShielded(scope);
       stopOnRunAbort[Symbol.dispose]();
       if (!disposed.ok) {
+        const err = disposed.error;
+        if (err instanceof CancelToFrame) {
+          // A spawned task triggered `cancel(value)` on an enclosing handler
+          // frame. Route the cancel there (skipping intermediate catch blocks).
+          yield* cancelToFrame(err.frame, err.value);
+        }
+        // If cleanup failed after a CancelToFrame, report the cleanup error
+        // without exposing the internal CancelToFrame sentinel.
+        const scopeError =
+          err instanceof SuppressedError && err.suppressed instanceof CancelToFrame ? err.error : err;
         const bodyError = bodyFailure?.error;
-        // The CancelledError above only says "interrupted"; the task error replaces it.
-        if (!bodyFailure || bodyError === disposed.error || bodyError instanceof CancelledError) throw disposed.error;
-        throw new SuppressedError(disposed.error, bodyError, `scope "${name}": the scope failed after the body failed`);
+        // The interruptedError above only says "interrupted"; the task error replaces it.
+        if (!bodyFailure || bodyError === scopeError || (interruptedError && bodyError === interruptedError)) {
+          throw scopeError;
+        }
+        throw new SuppressedError(scopeError, bodyError, `scope "${name}": the scope failed after the body failed`);
       }
     }
-  }) as unknown as Program<ScopedEffects<E, H>, R | CancelOfHandler<H[keyof H]>, []>;
+  }) as unknown as Program<ScopedEffects<E>, R, Args>;
 }
 
 // ---------------------------------------------------------------------------
@@ -291,46 +338,54 @@ function* disposeShielded(scope: Scope) {
 }
 
 /**
- * The handlers of the scope effects for one scope. `table` is the handler
- * table of `scoped`; spawned programs get it, plus scope handlers for the
- * scope that they run in.
+ * The handlers of the scope effects for one scope. `env` is the captured
+ * enclosing handlers of `scoped`; spawned programs inherit them alongside
+ * scope handlers for the scope that they run in.
  */
-function scopeHandlers(scope: Scope, table: Record<string, AnyHandlerFn>): Record<string, AnyHandlerFn> {
+function scopeHandlers(scope: Scope, env: HandlerEnv): Record<string, AnyHandlerFn> {
   return {
     [SpawnDef.tag]: ({ name, program }: SpawnRequest<AnyEffect, unknown>) =>
-      resume(scope.spawn(name, (task) => runTask(program, scope, table, task.signal))),
+      resume(scope.spawn(name, (task) => runTask(program, scope, env, task.signal))),
     [UseDef.tag]: (resource: AsyncDisposable | Disposable | null | undefined) => resume(scope.use(resource)),
     [DeferDef.tag]: (onDispose: () => PromiseLike<void> | void) => (scope.defer(onDispose), resume()),
-    [ChildDef.tag]: (name: string) => resume(handleOf(scope.child(name), table)),
+    [ChildDef.tag]: (name: string) => resume(handleOf(scope.child(name), env)),
   };
 }
 
 /**
  * Run a spawned program on its own driver, with the task's signal.
  *
- * The program is nested in a wrapper (`yield* program`), and the wrapper
- * gets the table. So handlers that the program attached itself with
- * `.handle()` handle first, and the table gets only what is left.
- * (`program.handleAll(table)` would replace those handlers.)
+ * The program is nested inside a wrapper with scope handlers and `env`, so
+ * handlers that the program attached itself with `.handle()` run first, and
+ * `env` handles whatever is left. Any `cancel(value)` targeting an enclosing
+ * frame outside the task is caught cleanly (unwinding the task's `finally`
+ * blocks) and rethrown as `CancelToFrame` so the scope aborts and routes it
+ * back to that frame.
  */
 function runTask<R>(
   program: Program<AnyEffect, R, []>,
   scope: Scope,
-  table: Record<string, AnyHandlerFn>,
+  env: HandlerEnv,
   signal: AbortSignal,
 ): Promise<R> {
-  const wrapper = new Program<AnyEffect, R>(function* () {
+  const withScope = new Program<AnyEffect, R>(function* () {
     return yield* program;
-  }).handleAll({ ...table, ...scopeHandlers(scope, table) } as Handlers<AnyEffect>);
-  return (wrapper as unknown as Program<AwaitEffect, R>).runAsyncWith({ signal });
+  }).handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>);
+  const root = catchExternalCancel(withHandlerEnv(withScope, env));
+  return (root as unknown as Program<AwaitEffect, R | CancelToFrame>)
+    .runAsyncWith({ signal })
+    .then((result) => {
+      if (result instanceof CancelToFrame) throw result;
+      return result;
+    });
 }
 
 /** The `ScopeHandle` for a child scope: spawn and cancel, no dispose. */
-function handleOf(scope: Scope, table: Record<string, AnyHandlerFn>): ScopeHandle<AnyEffect> {
+function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
   return {
     name: scope.name,
     signal: scope.signal,
-    spawn: (name, program) => scope.spawn(name, (task) => runTask(program, scope, table, task.signal)),
+    spawn: (name, program) => scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
     cancel: (reason) => scope.cancel(reason),
   };
 }

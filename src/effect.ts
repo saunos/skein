@@ -213,6 +213,11 @@ export type Handlers<E extends AnyEffect> = {
   [Tag in E["tag"]]?: Handler<Extract<E, { tag: Tag }>>;
 };
 
+/** Tags in `H` whose handler is definitely present (not optional / `undefined`). */
+type HandledTags<H> = {
+  [K in keyof H]-?: undefined extends H[K] ? never : K;
+}[keyof H];
+
 /** What a handler may cancel with, read off its (possibly async) return type. */
 export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret ? CancelOf<Awaited<Ret>> : never;
 
@@ -229,6 +234,67 @@ type AsyncOf<H> = H extends (...args: never[]) => infer Ret
     ? AwaitEffect
     : never
   : never;
+
+// ---------------------------------------------------------------------------
+// Internal handler-environment protocol (used by `scoped` to share `.handle()`
+// handlers with concurrent tasks and route `cancel()` back to the owning frame)
+// ---------------------------------------------------------------------------
+
+const CAPTURE_HANDLERS_TAG = "eff/CaptureHandlers";
+const CANCEL_FRAME_TAG = "eff/CancelFrame";
+
+interface CancelFramePayload {
+  readonly frame: symbol;
+  readonly value: unknown;
+}
+
+/** A handler captured from an enclosing `Program` frame, paired with that run's frame token. */
+export interface BoundHandler {
+  readonly fn: AnyHandler;
+  readonly frame: symbol;
+}
+
+/** Enclosing handlers keyed by effect tag (innermost wins). */
+export type HandlerEnv = ReadonlyMap<string, BoundHandler>;
+
+/**
+ * Box carrying a cross-task `cancel(value)` targeting an enclosing handler
+ * frame. Used internally between spawned tasks and `scoped`.
+ */
+export class CancelToFrame {
+  constructor(
+    readonly frame: symbol,
+    readonly value: unknown,
+  ) {}
+}
+
+/**
+ * Collect all handlers attached to enclosing `Program` frames (innermost wins).
+ * Handled internally by `Program.perform` and `run` / `runAsyncWith`.
+ */
+export function* captureHandlers(): Generator<never, HandlerEnv, unknown> {
+  const env = new Map<string, BoundHandler>();
+  return (yield { tag: CAPTURE_HANDLERS_TAG, payload: env } as never) as HandlerEnv;
+}
+
+/**
+ * Route a `cancel(value)` up to the enclosing `Program` frame identified by
+ * `frame`, skipping intermediate `catch` blocks and running `finally` blocks.
+ */
+export function* cancelToFrame(frame: symbol, value: unknown): Generator<never, never, unknown> {
+  yield { tag: CANCEL_FRAME_TAG, payload: { frame, value } satisfies CancelFramePayload } as never;
+  throw new Error("unreachable: cancelToFrame was resumed");
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value instanceof Promise ||
+    (typeof value === "object" &&
+      value !== null &&
+      "then" in value &&
+      typeof (value as PromiseLike<unknown>).then === "function")
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Program: a generator plus the handlers attached to it so far.
@@ -269,6 +335,8 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     private readonly handlers: ReadonlyMap<string, AnyHandler> = new Map(),
     /** Arguments bound by `.with()`; `undefined` until then. */
     private readonly boundArgs?: readonly unknown[],
+    /** Captured outer handlers used as fallbacks underneath `this.handlers`. */
+    private readonly inherited?: HandlerEnv,
   ) {}
 
   /**
@@ -280,20 +348,20 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     handler: H,
   ): Program<Exclude<E, { tag: Tag }> | AsyncOf<H>, R | CancelOfHandler<H>, Args> {
     const handlers = new Map(this.handlers).set(def.tag, handler as AnyHandler);
-    return new Program(this.body, handlers, this.boundArgs);
+    return new Program(this.body, handlers, this.boundArgs, this.inherited);
   }
 
   /** Attach several handlers at once, keyed by effect tag. */
   handleAll<H extends Handlers<E>>(
     handlers: H,
   ): Program<
-    Exclude<E, { tag: keyof H }> | AsyncOf<H[keyof H]>,
+    Exclude<E, { tag: HandledTags<H> }> | AsyncOf<H[keyof H]>,
     R | CancelOfHandler<H[keyof H]>,
     Args
   > {
     const merged = new Map(this.handlers);
     for (const [tag, h] of Object.entries(handlers)) if (h) merged.set(tag, h as AnyHandler);
-    return new Program(this.body, merged, this.boundArgs);
+    return new Program(this.body, merged, this.boundArgs, this.inherited);
   }
 
   /**
@@ -301,7 +369,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * `yield*` (nesting) requires. Each iteration of the result is a fresh run.
    */
   with(...args: Args): Program<E, R, []> {
-    return new Program(this.body, this.handlers, args);
+    return new Program(this.body, this.handlers, args, this.inherited);
   }
 
   /**
@@ -312,7 +380,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    */
   run(this: Program<never, R, Args>, ...args: Args): R {
     const it = this.iterate(args);
-    const step = it.next();
+    let step = it.next();
+    while (!step.done && step.value.tag === CAPTURE_HANDLERS_TAG) {
+      step = it.next(step.value.payload);
+    }
     if (step.done) return step.value as R;
     // Stop the program. A `finally` block that performs an effect gets
     // nothing here (no handler can answer it), so each further `return()`
@@ -374,6 +445,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     let step = advance(() => it.next());
     while (!step.done) {
       const eff = step.value;
+      if (eff.tag === CAPTURE_HANDLERS_TAG) {
+        step = advance(() => it.next(eff.payload));
+        continue;
+      }
       if (eff.tag !== Await.tag) {
         step = stop(new UnhandledEffectError(eff));
         continue;
@@ -405,11 +480,12 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    */
   private *iterate(args: readonly unknown[]): Generator<AnyEffect, unknown, unknown> {
     const it = this.body(...(this.boundArgs ?? args));
+    const frame = Symbol("frame");
     let done = false;
     try {
       let step = it.next();
       while (!step.done) {
-        const outcome = yield* this.perform(step.value);
+        const outcome = yield* this.perform(step.value, frame);
         if (outcome.kind === "cancel") return outcome.value; // `finally` stops the program
         step = outcome.kind === "throw" ? it.throw(outcome.value) : it.next(outcome.value);
       }
@@ -421,7 +497,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       // effects too (a cleanup that logs or awaits), so `return()` can give
       // back an effect instead of `done`. We keep handling effects with the
       // same handlers until the program is done, as in the main loop.
-      if (!done) yield* this.unwind(it);
+      if (!done) yield* this.unwind(it, frame);
     }
   }
 
@@ -431,10 +507,19 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * current `finally` block with one more `return()`. That is the same thing
    * that a cancel does in the main loop. The first cancel value stays the result.
    */
-  private *unwind(it: Generator<AnyEffect, unknown, unknown>): Generator<AnyEffect, void, unknown> {
+  private *unwind(it: Generator<AnyEffect, unknown, unknown>, frame: symbol): Generator<AnyEffect, void, unknown> {
     let step = it.return(undefined);
     while (!step.done) {
-      const outcome = yield* this.perform(step.value);
+      let outcome: Outcome;
+      let yielded = true;
+      try {
+        outcome = yield* this.perform(step.value, frame);
+        yielded = false;
+      } finally {
+        // If an outer driver stops us mid-perform (e.g. an unhandled effect in
+        // a `finally` block), keep unwinding any outer `finally` blocks of `it`.
+        if (yielded) yield* this.unwind(it, frame);
+      }
       if (outcome.kind === "cancel") step = it.return(undefined);
       else step = outcome.kind === "throw" ? it.throw(outcome.value) : it.next(outcome.value);
     }
@@ -447,23 +532,77 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * throw an error into it (`throw`), or stop it (`cancel`). An effect that
    * has no handler here goes to the enclosing driver, and its answer comes back.
    */
-  private *perform(eff: AnyEffect): Generator<AnyEffect, Outcome, unknown> {
-    const handler = this.handlers.get(eff.tag);
+  private *perform(eff: AnyEffect, frame: symbol): Generator<AnyEffect, Outcome, unknown> {
+    if (eff.tag === CAPTURE_HANDLERS_TAG) {
+      const collected = eff.payload as Map<string, BoundHandler>;
+      for (const [tag, fn] of this.handlers) {
+        if (tag !== CANCEL_FRAME_TAG && !collected.has(tag)) collected.set(tag, { fn, frame });
+      }
+      if (this.inherited) {
+        for (const [tag, bound] of this.inherited) {
+          if (tag !== CANCEL_FRAME_TAG && !collected.has(tag)) collected.set(tag, bound);
+        }
+      }
+      return { kind: "next", value: yield eff };
+    }
+    if (eff.tag === CANCEL_FRAME_TAG) {
+      const req = eff.payload as CancelFramePayload;
+      if (req.frame === frame) return { kind: "cancel", value: req.value };
+    }
+    const local = this.handlers.get(eff.tag);
+    const bound = local ? undefined : this.inherited?.get(eff.tag);
+    const handler = local ?? bound?.fn;
     try {
       // Not ours: forward to the enclosing handler, pass its answer back.
       if (!handler) return { kind: "next", value: yield eff };
       let ctl = handler(eff.payload);
-      if (ctl instanceof Promise) {
-        const pending = ctl; // const: a closure over the reassigned `let` loses the narrowing
+      if (isPromiseLike(ctl)) {
+        const pending = Promise.resolve(ctl);
+        // Mark rejected promises as handled so an outer abort that skips
+        // starting the await thunk never produces an unhandled rejection.
+        pending.then(undefined, () => {});
         ctl = (yield awaitP(() => pending)) as Control<unknown, unknown>;
       }
-      return ctl.kind === "cancel" ? ctl : { kind: "next", value: ctl.value };
+      if (ctl.kind === "cancel") {
+        if (bound) yield* cancelToFrame(bound.frame, ctl.value);
+        return ctl;
+      }
+      return { kind: "next", value: ctl.value };
     } catch (err) {
       // A handler failure (here or further out) surfaces inside the
       // program at the `yield*` site, so it can try/catch it.
       return { kind: "throw", value: err };
     }
   }
+}
+
+/**
+ * Wrap `prog` so any effect it does not handle itself falls back to `env`.
+ * Cancels from handlers in `env` route back to their original owning frame.
+ */
+export function withHandlerEnv<R>(prog: Program<AnyEffect, R, []>, env: HandlerEnv): Program<AnyEffect, R, []> {
+  return new Program(
+    function* () {
+      return yield* prog;
+    },
+    new Map(),
+    undefined,
+    env,
+  );
+}
+
+/**
+ * Catch any `cancelToFrame` targeting a frame outside `prog`, cancelling `prog`
+ * cleanly (running its `finally` blocks, skipping its `catch` blocks) and
+ * returning a `CancelToFrame` box so the caller can forward it upward.
+ */
+export function catchExternalCancel<R>(prog: Program<AnyEffect, R, []>): Program<AnyEffect, R | CancelToFrame, []> {
+  return new Program<AnyEffect, R | CancelToFrame>(function* () {
+    return yield* prog;
+  }).handle({ tag: CANCEL_FRAME_TAG } as { readonly tag: string }, (payload) => {
+    const { frame, value } = payload as CancelFramePayload;
+    return cancel(new CancelToFrame(frame, value));
+  });
 }
 
 /** Options of `runAsyncWith`. */

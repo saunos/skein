@@ -158,22 +158,24 @@ The registration order is the shutdown order. A task that the unwind has not rea
 
 ### Scope effects
 
-A program can ask for scope operations as effects. `scoped(name, handlers, body)` interprets them with a new `Scope` for each run:
+A program can ask for scope operations as effects. `scoped(name, body)` interprets them with a new `Scope` for each run:
 
 ```ts
 import { Channel, defer, scoped, sleep, spawn, use } from "@saunos/effects/concurrency";
 import { awaitP, resume } from "@saunos/effects/effect";
 
-const pipeline = scoped("pipeline", { Log: (m) => (console.log(m), resume()) }, function* () {
+const pipeline = scoped("pipeline", function* () {
   const queue = new Channel<number>(10);
   const consumer = yield* spawn("consumer", consume(queue)); // consume(queue) is a Program
   yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
   yield* use(queue);                    // 2. close the queue
   yield* spawn("producer", produce(queue)); // 1. stop the producer
   yield* awaitP((signal) => sleep(1000, signal));
-});
+}); // Program<Log | AwaitEffect, void>
 
-await pipeline.runAsyncWith({ signal }); // Program<AwaitEffect, void>
+await pipeline
+  .handle(Log, (m) => (console.log(m), resume()))
+  .runAsyncWith({ signal });
 ```
 
 | Effect | Gives back | What it does |
@@ -186,13 +188,12 @@ await pipeline.runAsyncWith({ signal }); // Program<AwaitEffect, void>
 
 The rules:
 
+- Effects of spawned programs (and `child<E>()` handles) bubble out into the result type of `scoped` alongside the body's own effects. Handlers attached with `.handle()` or `.handleAll()` on `scoped`—or on any enclosing `Program`—are shared with both the body and every spawned task (a spawned task's own `.handle()` handlers still run first).
+- If an enclosing handler returns `cancel(value)` inside a spawned task, the scope aborts and unwinds all siblings and resources, and the cancel routes cleanly back to the owning `.handle()` frame.
 - When the body ends, the scope unwinds its stack in reverse order, as a `Scope` does. A `scoped` program is therefore async: run it with `runAsync` or `runAsyncWith`.
-- If a task fails, the scope aborts. The body stops at its next await, its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).
+- If a task fails, the scope aborts. The body stops at its next await (including async handlers), its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).
 - A cancel of the run is a hard stop. All tasks see the abort at the same time. Then the scope unwinds, and the run rejects with `CancelledError`.
-- A task that ends with `CancelledError` is not a failure of the scope. A task that is stopped does not return a value: its `result` rejects with `CancelledError`.
-- Effects of the body that the table does not handle stay in the type of the result, for outer handlers.
-
-**The limit:** a spawned program runs on its own `runAsyncWith`. It cannot get to handlers that the parent attached with `.handle()`. It gets only the handler table of `scoped` (and the handlers that it attached itself, which come first). Thus each effect of a spawned program must be in the table. If it is not, the call of `scoped` does not compile ("Expected 4 arguments", with a note about `missing_handlers_for_spawned_effects`).
+- A task that ends with `CancelledError` after being cancelled is not a failure of the scope. A task that is stopped does not return a value: its `result` rejects with `CancelledError`.
 
 See `examples/pipeline.ts` for a complete graceful shutdown.
 

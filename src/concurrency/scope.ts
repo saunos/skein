@@ -199,13 +199,15 @@ export class Scope implements AsyncDisposable {
     let running: Task<T> | undefined = task;
     // A rejection handler here also marks the rejection as handled, so a failed
     // task never becomes an "unhandled rejection". It comes out of dispose instead.
-    // A task that ends with `CancelledError` did what it was told: it stopped.
-    // That is not a failure, so it does not abort the scope.
+    // A task that ends with `CancelledError` after its signal aborted did what
+    // it was told: it stopped. That is not a failure, so it does not abort the
+    // scope. An uncaught `CancelledError` while the task itself was not cancelled
+    // (e.g. an internal timeout inside the task) is still a real failure.
     task.result.then(
       () => (running = undefined),
       (error) => {
         running = undefined;
-        if (!(error instanceof CancelledError)) this.#fail(error);
+        if (!(error instanceof CancelledError && task.signal.aborted)) this.#fail(error);
       },
     );
     this.#stack.defer(() => running?.[Symbol.asyncDispose]());

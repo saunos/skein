@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { CLOSED, Channel } from "../src/concurrency/channel.ts";
 import { sleep } from "../src/concurrency/scope.ts";
 import { child, defer, join, scoped, spawn, use } from "../src/concurrency/scoped.ts";
-import { CancelledError, type Program, awaitP, effect, program, resume } from "../src/effect.ts";
+import { CancelledError, type Program, awaitP, cancel, effect, program, resume } from "../src/effect.ts";
 
 const Log = effect("Log")<string>();
 const Ask = effect("Ask")<void, number>();
+const Fail = effect("Fail")<string, never>();
 
 /** A program that waits until its run is cancelled, then logs `stopped`. */
 const waitForCancel = (name: string, log: string[]) =>
@@ -20,7 +21,7 @@ const waitForCancel = (name: string, log: string[]) =>
 describe("scoped: the resource stack", () => {
   test("when the body returns, tasks, resources and cleanups unwind in reverse order", async () => {
     const log: string[] = [];
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       yield* spawn("a", waitForCancel("a", log));
       yield* defer(() => void log.push("deferred"));
       yield* use({ [Symbol.dispose]: () => void log.push("resource") });
@@ -51,7 +52,7 @@ describe("scoped: the resource stack", () => {
         // as an accepted send, code after the yield* does not run.
         while (true) yield* awaitP((signal) => queue.send(produced, signal).then((ok) => ok && void produced++));
       });
-    const prog = scoped("pipeline", {}, function* () {
+    const prog = scoped("pipeline", function* () {
       const queue = new Channel<number>(5);
       const consumer = yield* spawn("consumer", consume(queue));
       yield* defer(() => consumer.settled);
@@ -66,7 +67,7 @@ describe("scoped: the resource stack", () => {
 
   test("a closing scope refuses spawn: it throws at the yield*", async () => {
     let error: unknown;
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       yield* spawn(
         "spawner",
         program(function* () {
@@ -88,7 +89,7 @@ describe("scoped: the resource stack", () => {
   });
 
   test("join gives the result of a task", async () => {
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       const task = yield* spawn(
         "answer",
         program(function* () {
@@ -100,12 +101,33 @@ describe("scoped: the resource stack", () => {
     });
     expect(await prog.runAsync()).toBe(42);
   });
+
+  test("scoped supports program arguments via runAsync and .with()", async () => {
+    const logs: string[] = [];
+    const run = scoped("args", function* (label: string, n: number) {
+      const t = yield* spawn(
+        "worker",
+        program(function* () {
+          yield* Log(`${label}:${n}`);
+          return n * 2;
+        }),
+      );
+      return yield* join(t);
+    });
+    expect(await run.handle(Log, (m) => (logs.push(m), resume())).runAsync("a", 3)).toBe(6);
+
+    const outer = program(function* () {
+      return yield* run.with("b", 5);
+    });
+    expect(await outer.handle(Log, (m) => (logs.push(m), resume())).runAsync()).toBe(10);
+    expect(logs).toEqual(["a:3", "b:5"]);
+  });
 });
 
 describe("scoped: failures and cancellation", () => {
   test("a failing task cancels its siblings and the body; the run rejects with the task error, quickly", async () => {
     const log: string[] = [];
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       yield* spawn("sibling", waitForCancel("sibling", log));
       yield* spawn(
         "boom",
@@ -133,8 +155,40 @@ describe("scoped: failures and cancellation", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  test("a failing task interrupts the body even while it awaits an async handler", async () => {
+    const Fetch = effect("Fetch")<string, string>();
+    const log: string[] = [];
+    const prog = scoped("test", function* () {
+      yield* spawn(
+        "boom",
+        program(function* () {
+          yield* awaitP(() => sleep(5));
+          throw new Error("task boom");
+        }),
+      );
+      try {
+        yield* Fetch("slow");
+        log.push("unreachable");
+      } finally {
+        log.push("body cleanup");
+      }
+    });
+    const started = performance.now();
+    const error = await prog
+      .handle(Fetch, async () => {
+        await sleep(10_000);
+        return resume("late");
+      })
+      .runAsync()
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe("task boom");
+    expect(log).toEqual(["body cleanup"]);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   test("a cleanup error after a task failure gives a SuppressedError", async () => {
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       yield* defer(() => {
         throw new Error("cleanup");
       });
@@ -155,7 +209,7 @@ describe("scoped: failures and cancellation", () => {
   test("a run cancel stops all tasks at once and rejects with CancelledError", async () => {
     const log: string[] = [];
     let sawAbortTogether: boolean | undefined;
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       const a = yield* spawn("a", waitForCancel("a", log));
       const b = yield* spawn("b", waitForCancel("b", log));
       // The unwind stops b first; with a hard stop, a has already seen the abort.
@@ -173,19 +227,61 @@ describe("scoped: failures and cancellation", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  test("aborting synchronously before an await does not start the work or leak rejections", async () => {
+    const controller = new AbortController();
+    let started = false;
+    const log: string[] = [];
+    const prog = scoped("test", function* () {
+      controller.abort("sync");
+      try {
+        yield* awaitP(() => {
+          started = true;
+          return Promise.reject(new Error("should never run"));
+        });
+      } finally {
+        yield* awaitP(() => sleep(1));
+        log.push("cleanup");
+      }
+    });
+    const error = await prog.runAsyncWith({ signal: controller.signal }).catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(error.reason).toBe("sync");
+    expect(started).toBe(false);
+    expect(log).toEqual(["cleanup"]);
+  });
+
   test("a cancelled task is not a failure of the scope", async () => {
-    const prog = scoped("test", {}, function* () {
+    const prog = scoped("test", function* () {
       const task = yield* spawn("t", waitForCancel("t", []));
       task.cancel("not needed");
-      const error = yield* awaitP(() => task.result.then(() => undefined, (e: unknown) => e));
+      const error = yield* awaitP(() =>
+        task.result.then(
+          () => undefined,
+          (e: unknown) => e,
+        ),
+      );
       yield* awaitP(() => sleep(1));
       return error;
     });
     expect(await prog.runAsync()).toBeInstanceOf(CancelledError);
   });
 
+  test("a body-thrown CancelledError is preserved in SuppressedError if scope also fails", async () => {
+    const prog = scoped("test", function* () {
+      yield* defer(() => {
+        throw new Error("cleanup");
+      });
+      throw new CancelledError("own timeout");
+    });
+    const error = await prog.runAsync().catch((e) => e);
+    expect(error).toBeInstanceOf(SuppressedError);
+    expect(error.error.message).toBe("cleanup");
+    expect(error.suppressed).toBeInstanceOf(CancelledError);
+    expect(error.suppressed.reason).toBe("own timeout");
+  });
+
   test("a nested scoped: its failure is an ordinary error that the outer body can catch", async () => {
-    const inner = scoped("inner", {}, function* () {
+    const inner = scoped("inner", function* () {
       yield* spawn(
         "boom",
         program(function* () {
@@ -194,7 +290,7 @@ describe("scoped: failures and cancellation", () => {
       );
       yield* awaitP((signal) => sleep(10_000, signal));
     });
-    const outer = scoped("outer", {}, function* () {
+    const outer = scoped("outer", function* () {
       try {
         yield* inner;
         return "unreachable";
@@ -206,28 +302,79 @@ describe("scoped: failures and cancellation", () => {
   });
 });
 
-describe("scoped: the handler table", () => {
-  test("the body and spawned programs use the table; the program's own handlers come first", async () => {
+describe("scoped: handlers via .handle()", () => {
+  test("the body and spawned programs inherit .handle() handlers; a program's own handlers come first", async () => {
     const logs: string[] = [];
     const worker = (name: string) =>
       program(function* () {
         yield* Log(`${name}: ${yield* Ask()}`);
       });
-    const prog = scoped("test", { Log: (m) => (logs.push(m), resume()), Ask: () => resume(1) }, function* () {
+    const prog = scoped("test", function* () {
       const a = yield* spawn("a", worker("a"));
       const b = yield* spawn("b", worker("b").handle(Ask, () => resume(2)));
       yield* join(a);
       yield* join(b);
       yield* Log(`body: ${yield* Ask()}`);
     });
-    await prog.runAsync();
+    await prog
+      .handle(Log, (m) => (logs.push(m), resume()))
+      .handle(Ask, () => resume(1))
+      .runAsync();
     expect(logs.toSorted()).toEqual(["a: 1", "b: 2", "body: 1"]);
   });
 
-  test("a child handle spawns from outside code, and after the run it refuses work", async () => {
+  test("handlers attached to an outer program reach spawned tasks, with innermost shadowing", async () => {
+    const logs: string[] = [];
+    const inner = scoped("inner", function* () {
+      const t = yield* spawn(
+        "worker",
+        program(function* () {
+          yield* Log(`ask=${yield* Ask()}`);
+        }),
+      );
+      yield* join(t);
+    }).handle(Ask, () => resume(10));
+
+    const outer = program(function* () {
+      yield* inner;
+      yield* Log(`outer=${yield* Ask()}`);
+    });
+
+    await outer
+      .handle(Log, (m) => (logs.push(m), resume()))
+      .handle(Ask, () => resume(99))
+      .runAsync();
+    expect(logs).toEqual(["ask=10", "outer=99"]);
+  });
+
+  test("async handlers attached via .handle() work inside spawned tasks", async () => {
+    const logs: string[] = [];
+    const prog = scoped("test", function* () {
+      const t = yield* spawn(
+        "worker",
+        program(function* () {
+          const n = yield* Ask();
+          yield* Log(`got ${n}`);
+          return n;
+        }),
+      );
+      return yield* join(t);
+    });
+    const result = await prog
+      .handle(Ask, async () => {
+        await sleep(5);
+        return resume(42);
+      })
+      .handle(Log, (m) => (logs.push(m), resume()))
+      .runAsync();
+    expect(result).toBe(42);
+    expect(logs).toEqual(["got 42"]);
+  });
+
+  test("a child handle spawns from outside code, inherits .handle() handlers, and refuses work after the run", async () => {
     const logs: string[] = [];
     let handle: { spawn: (name: string, p: any) => unknown } | undefined;
-    const prog = scoped("test", { Log: (m) => (logs.push(m), resume()) }, function* () {
+    const prog = scoped("test", function* () {
       const h = yield* child<ReturnType<typeof Log>>("requests");
       handle = h;
       // Outside code (a callback) spawns into the child scope.
@@ -240,50 +387,162 @@ describe("scoped: the handler table", () => {
       );
       return yield* join(task);
     });
-    expect(await prog.runAsync()).toBe(7);
+    expect(await prog.handle(Log, (m) => (logs.push(m), resume())).runAsync()).toBe(7);
     expect(logs).toEqual(["from the handle"]);
     expect(() => handle?.spawn("late", program(function* () {}))).toThrow(/closing/);
   });
 
-  test("body effects that the table does not handle stay for outer handlers", async () => {
-    const logs: string[] = [];
-    const prog = scoped("test", { Ask: () => resume(3) }, function* () {
-      yield* Log(`ask=${yield* Ask()}`);
+  test("cancel() from an enclosing .handle() inside a spawned task unwinds the scope and returns the cancel value", async () => {
+    const log: string[] = [];
+    const worker = program(function* () {
+      try {
+        yield* awaitP(() => sleep(5));
+        yield* Fail("db down");
+        return 42;
+      } catch {
+        log.push("worker catch (must not run)");
+        return -1;
+      } finally {
+        log.push("worker finally");
+      }
     });
-    await prog.handle(Log, (m) => (logs.push(m), resume())).runAsync();
-    expect(logs).toEqual(["ask=3"]);
+
+    const inner = scoped("test", function* () {
+      yield* spawn("sibling", waitForCancel("sibling", log));
+      yield* defer(() => void log.push("deferred"));
+      const t = yield* spawn("worker", worker);
+      try {
+        const n: number = yield* join(t);
+        return n + 1;
+      } catch {
+        log.push("body catch (must not run)");
+        return -1;
+      } finally {
+        log.push("body finally");
+      }
+    });
+
+    const outer = program(function* () {
+      try {
+        return yield* inner;
+      } catch {
+        log.push("outer catch (must not run)");
+        return -1;
+      } finally {
+        log.push("outer finally");
+      }
+    });
+
+    const result: number | string = await outer
+      .handle(Fail, (msg) => cancel(`failed: ${msg}`))
+      .runAsync();
+    expect(result).toBe("failed: db down");
+    expect(log).not.toContain("worker catch (must not run)");
+    expect(log).not.toContain("body catch (must not run)");
+    expect(log).not.toContain("outer catch (must not run)");
+    expect(log).toContain("worker finally");
+    expect(log).toContain("body finally");
+    expect(log).toContain("sibling stopped");
+    expect(log).toContain("deferred");
+    expect(log.at(-1)).toBe("outer finally");
+  });
+
+  test("cancel() routes out of a nested scoped inside a spawned task, while local .handle() cancels only locally", async () => {
+    const localWorker = scoped("nested", function* () {
+      const t = yield* spawn(
+        "gc",
+        program(function* () {
+          yield* Fail("local");
+          return 1;
+        }),
+      );
+      return yield* join(t);
+    }).handle(Fail, (m) => cancel(`local:${m}`));
+
+    const outerCancelWorker = scoped("nested-outer", function* () {
+      const t = yield* spawn(
+        "gc",
+        program(function* () {
+          yield* Fail("escaped");
+          return 1;
+        }),
+      );
+      return yield* join(t);
+    });
+
+    const prog1 = scoped("outer", function* () {
+      const t = yield* spawn("local", localWorker);
+      return yield* join(t);
+    });
+    expect(await prog1.runAsync()).toBe("local:local");
+
+    const prog2 = scoped("outer", function* () {
+      const t = yield* spawn("esc", outerCancelWorker);
+      return yield* join(t);
+    });
+    expect(await prog2.handle(Fail, (m) => cancel(`outer:${m}`)).runAsync()).toBe("outer:escaped");
+  });
+
+  test("cleanup error after a cross-task cancel reports the cleanup error directly", async () => {
+    const prog = scoped("test", function* () {
+      yield* defer(() => {
+        throw new Error("cleanup boom");
+      });
+      yield* spawn(
+        "w",
+        program(function* () {
+          yield* Fail("stop");
+        }),
+      );
+      yield* awaitP((signal) => sleep(10_000, signal));
+    });
+    const err = await prog
+      .handle(Fail, (m) => cancel(m))
+      .runAsync()
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(SuppressedError);
+    expect(err.message).toBe("cleanup boom");
   });
 
   test("type-level checks", () => {
     const logs = program(function* () {
       yield* Log("x");
     });
-    // A spawned program with an effect that the table does not handle does not compile.
-    // @ts-expect-error — Log is not in the table, and a spawned program cannot reach outer handlers.
-    scoped("t", {}, function* () {
-      yield* spawn("logs", logs);
-    });
-    // With Log in the table it compiles.
-    scoped("t", { Log: () => resume() }, function* () {
-      yield* spawn("logs", logs);
-    });
 
-    // The result removes the scope effects and the table's effects, and adds Await.
-    const p = scoped("t", { Ask: () => resume(1) }, function* () {
+    // Spawned program's effects bubble out of scoped into the Program type.
+    const s = scoped("t", function* () {
+      yield* spawn("logs", logs);
+    });
+    // @ts-expect-error — Log from spawned task is still unhandled.
+    () => s.runAsync();
+    const sOk: () => Promise<void> = () => s.handle(Log, () => resume()).runAsync();
+
+    // Scope effects are removed, spawned & body effects remain, and Await is added.
+    const p = scoped("t", function* () {
       yield* use(null);
       yield* Log(`${yield* Ask()}`);
       return 1;
     });
     type Left = EffectsOf<typeof p>["tag"];
-    const left: Left[] = ["Log", "eff/Await"];
-    // @ts-expect-error — Ask is handled by the table.
-    const ask: Left = "Ask";
+    const left: Left[] = ["Log", "Ask", "eff/Await"];
     // @ts-expect-error — the scope effects are handled by scoped.
     const use_: Left = "eff/scope/use";
     // @ts-expect-error — the program is async: run() needs E = never.
-    () => p.handle(Log, () => resume()).run();
-    const ok: () => Promise<number> = () => p.handle(Log, () => resume()).runAsync();
-    void [left, ask, use_, ok];
+    () => p.handle(Log, () => resume()).handle(Ask, () => resume(1)).run();
+    const ok: () => Promise<number> = () => p.handle(Log, () => resume()).handle(Ask, () => resume(1)).runAsync();
+
+    // child<E>() prevents smuggling unhandled effects through nested spawn().
+    scoped("child-check", function* () {
+      const h = yield* child<never>("c");
+      const sneaky = program(function* () {
+        yield* spawn("inner", logs);
+      });
+      // @ts-expect-error — sneaky spawns a program needing Log, which is not in child<never>.
+      h.spawn("sneaky", sneaky);
+    });
+
+    void [sOk, left, use_, ok];
   });
 });
 

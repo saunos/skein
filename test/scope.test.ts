@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { CLOSED, Channel } from "../src/concurrency/channel.ts";
 import { Scope, hold, sleep } from "../src/concurrency/scope.ts";
+import { CancelledError } from "../src/effect.ts";
 
 describe("Scope", () => {
   test("leaving the block cancels running tasks and waits for them", async () => {
@@ -165,6 +166,18 @@ describe("Scope as a resource stack", () => {
     const task = scope.spawn("quick", async () => 42);
     expect(await task.result).toBe(42);
     expect(scope.signal.aborted).toBe(false);
+  });
+
+  test("an uncaught CancelledError from an uncancelled task still fails the scope", async () => {
+    const scope = new Scope("test");
+    scope.spawn("inner-timeout", async () => {
+      throw new CancelledError("internal timeout");
+    });
+    await sleep(0);
+    expect(scope.signal.aborted).toBe(true);
+    const error = await scope[Symbol.asyncDispose]().catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(error.reason).toBe("internal timeout");
   });
 });
 

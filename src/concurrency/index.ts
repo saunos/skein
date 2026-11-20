@@ -4,6 +4,7 @@ export {
   type ChildEffect,
   type DeferEffect,
   type ScopeEffect,
+  type ScopeEffectOf,
   type ScopeHandle,
   type SpawnEffect,
   type SpawnRequest,
