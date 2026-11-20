@@ -106,11 +106,19 @@ type CancelOf<Ctl> = Ctl extends Cancel<infer C> ? C : never;
  * only replace its result, never prevent the I/O. With a thunk, the work
  * starts only if the interpreter calls it — `runAsync()` does, a mock doesn't.
  *
+ * The thunk gets the `AbortSignal` of the run (see `runAsyncWith`), so the
+ * work can stop when the run is cancelled: `awaitP((signal) => fetch(url, { signal }))`.
+ * While the program unwinds after a cancel, the signal never aborts, so
+ * cleanup work runs to the end. A thunk with no parameter is also accepted.
+ *
  * The tag is namespaced so it cannot collide with a user-declared effect.
  */
-export type AwaitEffect<T = unknown> = Effect<"eff/Await", () => PromiseLike<T>, T>;
+export type AwaitEffect<T = unknown> = Effect<"eff/Await", AwaitThunk<T>, T>;
 
-const AwaitDef = effect("eff/Await")<() => PromiseLike<unknown>, unknown>();
+/** The payload of `Await`: starts the work, given the signal of the run. */
+export type AwaitThunk<T = unknown> = (signal: AbortSignal) => PromiseLike<T>;
+
+const AwaitDef = effect("eff/Await")<AwaitThunk, unknown>();
 
 /**
  * Effect definition for `Await`, so it can be handled like any other:
@@ -125,8 +133,70 @@ export const Await: { readonly tag: "eff/Await" } = AwaitDef;
  * Generic per call (unlike `effect(...)` defs) so each await resumes with its
  * own promise's type.
  */
-export function awaitP<T>(start: () => PromiseLike<T>): AwaitEffect<T> {
+export function awaitP<T>(start: AwaitThunk<T>): AwaitEffect<T> {
   return AwaitDef(start) as AwaitEffect<T>;
+}
+
+/**
+ * Get the `AbortSignal` of the current run, for code that is not an effect
+ * (a `fetch`, a `Channel.take`, a `Scope`). Under `runAsync()` with no
+ * options, and while the program unwinds, the signal never aborts.
+ */
+export function currentSignal(): AwaitEffect<AbortSignal> {
+  return awaitP((signal) => Promise.resolve(signal));
+}
+
+/**
+ * Thrown when a run stops because its signal aborted. `reason` is the
+ * abort reason of the signal.
+ */
+export class CancelledError extends Error {
+  override readonly name = "CancelledError";
+  constructor(readonly reason?: unknown) {
+    super(reason instanceof Error ? `cancelled: ${reason.message}` : "cancelled", { cause: reason });
+  }
+}
+
+/**
+ * A signal that never aborts. Thunks get it under `runAsync()` with no
+ * signal, and while a program unwinds (shielded cleanup).
+ */
+const NEVER_ABORTED: AbortSignal = new AbortController().signal;
+
+/** How one await ended. `aborted` means the signal won the race. */
+export type Settled =
+  | { readonly kind: "next"; readonly value: unknown }
+  | { readonly kind: "throw"; readonly value: unknown }
+  | { readonly kind: "aborted" };
+
+/**
+ * Start `start(signal)` and wait for it or for `signal` to abort, whichever
+ * comes first. Never rejects.
+ *
+ * If the signal has already aborted, the work does not start. If the signal
+ * wins, the work is abandoned. A later rejection of it is already handled
+ * here (the `then` below), so it never becomes an unhandled rejection.
+ * A thunk that throws synchronously counts as a rejection.
+ */
+export function settleOrAbort(start: AwaitThunk, signal: AbortSignal): Promise<Settled> {
+  if (signal.aborted) return Promise.resolve({ kind: "aborted" });
+  let work: Promise<Settled>;
+  try {
+    work = Promise.resolve(start(signal)).then(
+      (value) => ({ kind: "next", value }),
+      (value) => ({ kind: "throw", value }),
+    );
+  } catch (value) {
+    return Promise.resolve({ kind: "throw", value });
+  }
+  // A signal that cannot abort needs no listener.
+  if (signal === NEVER_ABORTED) return work;
+  const { promise: aborted, resolve } = Promise.withResolvers<Settled>();
+  const onAbort = () => resolve({ kind: "aborted" });
+  signal.addEventListener("abort", onAbort, { once: true });
+  // Remove the listener when the race ends, so a long-lived signal does
+  // not collect one listener for each await.
+  return Promise.race([work, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +314,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     const it = this.iterate(args);
     const step = it.next();
     if (step.done) return step.value as R;
-    it.return(undefined);
+    // Stop the program. A `finally` block that performs an effect gets
+    // nothing here (no handler can answer it), so each further `return()`
+    // stops that block too, until the program is done.
+    for (let s = it.return(undefined); !s.done; s = it.return(undefined));
     throw new UnhandledEffectError(step.value);
   }
 
@@ -252,28 +325,67 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * Run to completion, interpreting Await effects (from `awaitP` or from
    * async handlers) by actually awaiting them. Every other effect must be
    * handled. A rejected promise is thrown into the program at its `yield*`.
+   * Same as `runAsyncWith({}, ...args)`.
    */
-  async runAsync(this: Program<AwaitEffect, R, Args>, ...args: Args): Promise<R> {
+  runAsync(this: Program<AwaitEffect, R, Args>, ...args: Args): Promise<R> {
+    return this.runAsyncWith({}, ...args);
+  }
+
+  /**
+   * `runAsync` that can be cancelled with `options.signal`.
+   *
+   * - Each await races the signal. If the signal aborts first, the driver
+   *   stops waiting and calls `return()` on the program, so its `finally`
+   *   blocks run. Then the promise rejects with `CancelledError`.
+   * - Shielded cleanup: while the program unwinds, its awaits run to the end
+   *   and are not raced. Their thunks get a signal that never aborts.
+   * - If a `finally` block throws during that unwind, the promise rejects
+   *   with a `SuppressedError`: `error` is the cleanup error, `suppressed` the
+   *   `CancelledError` (the convention of `DisposableStack`).
+   * - If the signal has already aborted, the body does not start.
+   *
+   * An unhandled effect also stops the program in the same way, and the
+   * promise then rejects with `UnhandledEffectError`.
+   */
+  async runAsyncWith(this: Program<AwaitEffect, R, Args>, options: RunOptions, ...args: Args): Promise<R> {
+    const signal = options.signal ?? NEVER_ABORTED;
+    if (signal.aborted) throw new CancelledError(signal.reason);
     const it = this.iterate(args);
-    let step = it.next();
+    // Set when the driver stops the program. The run throws it after the unwind.
+    let stopped: { error: unknown } | undefined;
+
+    // Move the program one step. Errors from the program itself must
+    // propagate, not be thrown back into it, so only this call is in the try.
+    const advance = (move: () => IteratorResult<AnyEffect, unknown>) => {
+      try {
+        return move();
+      } catch (error) {
+        if (stopped) throw new SuppressedError(error, stopped.error, "cleanup failed after the run stopped");
+        throw error;
+      }
+    };
+    const stop = (error: unknown) => {
+      // The first reason to stop wins. A second one (an unhandled effect in a
+      // `finally` block) only stops that block.
+      stopped ??= { error };
+      return advance(() => it.return(undefined));
+    };
+
+    let step = advance(() => it.next());
     while (!step.done) {
       const eff = step.value;
       if (eff.tag !== Await.tag) {
-        it.return(undefined);
-        throw new UnhandledEffectError(eff);
+        step = stop(new UnhandledEffectError(eff));
+        continue;
       }
-      // Only the await sits in the try: errors from resuming the program
-      // itself must propagate, not be thrown back into it.
-      let value: unknown;
-      let failed = false;
-      try {
-        value = await eff.payload();
-      } catch (err) {
-        value = err;
-        failed = true;
-      }
-      step = failed ? it.throw(value) : it.next(value);
+      // The driver knows that the program unwinds, because it called
+      // `return()` itself. So that is when the shield goes up.
+      const settled = await settleOrAbort(eff.payload as AwaitThunk, stopped ? NEVER_ABORTED : signal);
+      if (settled.kind === "aborted") step = stop(new CancelledError(signal.reason));
+      else if (settled.kind === "throw") step = advance(() => it.throw(settled.value));
+      else step = advance(() => it.next(settled.value));
     }
+    if (stopped) throw stopped.error;
     return step.value as R;
   }
 
@@ -352,6 +464,12 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       return { kind: "throw", value: err };
     }
   }
+}
+
+/** Options of `runAsyncWith`. */
+export interface RunOptions {
+  /** Aborting it cancels the run (see `runAsyncWith`). */
+  readonly signal?: AbortSignal;
 }
 
 /** What `perform` tells the frame to do with its program next. */

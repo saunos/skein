@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { Await, awaitP, cancel, effect, program, resume } from "../src/effect.ts";
+import { describe, expect, test } from "bun:test";
+import { Await, CancelledError, awaitP, cancel, currentSignal, effect, program, resume } from "../src/effect.ts";
 
 const Ask = effect("Ask")<string, number>();
 const Log = effect("Log")<string>();
@@ -342,3 +342,102 @@ test("nested finally blocks run innermost first, and their effects reach the out
   expect(result).toBe("stop");
   expect(logs).toEqual(["inner", "outer"]);
 });
+
+describe("cancelling a run with an AbortSignal", () => {
+  const forever = (signal: AbortSignal) =>
+    new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+
+  test("an abort during an await stops the run, runs finally, and rejects with CancelledError", async () => {
+    const order: string[] = [];
+    let thunkSignal: AbortSignal | undefined;
+    const prog = program(function* () {
+      try {
+        yield* awaitP((signal) => ((thunkSignal = signal), Bun.sleep(10_000)));
+        order.push("unreachable");
+      } finally {
+        order.push("finally");
+      }
+    });
+    const controller = new AbortController();
+    const started = performance.now();
+    const run = prog.runAsyncWith({ signal: controller.signal });
+    setTimeout(() => controller.abort("stop"), 5);
+    const error = await run.catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(error.reason).toBe("stop");
+    expect(order).toEqual(["finally"]);
+    expect(thunkSignal?.aborted).toBe(true);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  test("an already aborted signal does not start the body", async () => {
+    let started = false;
+    const prog = program(function* () {
+      started = true;
+      return yield* awaitP(() => Promise.resolve(1));
+    });
+    const error = await prog.runAsyncWith({ signal: AbortSignal.abort("early") }).catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(error.reason).toBe("early");
+    expect(started).toBe(false);
+  });
+
+  test("a finally block that awaits after an abort runs to the end (shielded)", async () => {
+    const order: string[] = [];
+    let cleanupSignal: AbortSignal | undefined;
+    const prog = program(function* () {
+      try {
+        yield* awaitP(forever);
+      } finally {
+        cleanupSignal = yield* currentSignal();
+        yield* awaitP((signal) => sleepUnlessAborted(10, signal));
+        order.push("cleanup done");
+      }
+    });
+    const controller = new AbortController();
+    const run = prog.runAsyncWith({ signal: controller.signal });
+    setTimeout(() => controller.abort(), 1);
+    expect(run).rejects.toBeInstanceOf(CancelledError);
+    await run.catch(() => {});
+    expect(order).toEqual(["cleanup done"]);
+    expect(cleanupSignal?.aborted).toBe(false);
+  });
+
+  test("a cleanup that throws after an abort gives a SuppressedError", async () => {
+    const prog = program(function* () {
+      try {
+        yield* awaitP(forever);
+      } finally {
+        yield* awaitP(() => Bun.sleep(1));
+        throw new Error("cleanup failed");
+      }
+    });
+    const error = await prog.runAsyncWith({ signal: AbortSignal.timeout(5) }).catch((e) => e);
+    expect(error).toBeInstanceOf(SuppressedError);
+    expect(error.error.message).toBe("cleanup failed");
+    expect(error.suppressed).toBeInstanceOf(CancelledError);
+  });
+
+  test("a late rejection of the abandoned work is not an unhandled rejection", async () => {
+    const prog = program(function* () {
+      yield* awaitP(() => Bun.sleep(5).then(() => Promise.reject(new Error("late"))));
+    });
+    expect(prog.runAsyncWith({ signal: AbortSignal.timeout(1) })).rejects.toBeInstanceOf(CancelledError);
+    await Bun.sleep(20); // bun test fails the run on an unhandled rejection
+  });
+
+  test("without a signal, thunks get one that never aborts", async () => {
+    const prog = program(function* () {
+      return yield* currentSignal();
+    });
+    expect((await prog.runAsync()).aborted).toBe(false);
+  });
+});
+
+/** Like Bun.sleep, but resolves early if the signal aborts. */
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+  });
+}
