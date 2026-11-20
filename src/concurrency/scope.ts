@@ -13,6 +13,8 @@
  * whatever it blocks on (`sleep`, `Channel.send/take`, `fetch`, ...).
  */
 
+import { CancelledError } from "../effect.ts";
+
 /**
  * Run `fn` once when `signal` aborts. Disposing the result removes the
  * listener, so `using _ = onAbort(...)` scopes it to the enclosing block.
@@ -197,11 +199,13 @@ export class Scope implements AsyncDisposable {
     let running: Task<T> | undefined = task;
     // A rejection handler here also marks the rejection as handled, so a failed
     // task never becomes an "unhandled rejection". It comes out of dispose instead.
+    // A task that ends with `CancelledError` did what it was told: it stopped.
+    // That is not a failure, so it does not abort the scope.
     task.result.then(
       () => (running = undefined),
       (error) => {
         running = undefined;
-        this.#fail(error);
+        if (!(error instanceof CancelledError)) this.#fail(error);
       },
     );
     this.#stack.defer(() => running?.[Symbol.asyncDispose]());

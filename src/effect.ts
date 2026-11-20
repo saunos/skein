@@ -214,7 +214,7 @@ export type Handlers<E extends AnyEffect> = {
 };
 
 /** What a handler may cancel with, read off its (possibly async) return type. */
-type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret ? CancelOf<Awaited<Ret>> : never;
+export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret ? CancelOf<Awaited<Ret>> : never;
 
 /**
  * `AwaitEffect` if the handler can return a Promise, else `never`.
