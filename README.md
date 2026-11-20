@@ -77,8 +77,9 @@ prog.handle(Await, () => resume(fakeResponse)).run(); // or mock it; fetch is ne
 
 - `awaitP` takes a function that starts the work, not a promise. A promise would already be running when the effect is performed. With a function, the work starts only if the interpreter calls it: `runAsync()` does, a mock doesn't.
 - `runAsync()` interprets `Await` effects. A rejected promise is thrown inside the program at the `yield*` site.
-- An async handler counts as an `Await` in the program's type, so `.run()` on such a program is a compile error and only `runAsync()` is allowed.
-- Nested programs can have async handlers. The promise is yielded upward as an `Await` effect, and the outermost `runAsync()` awaits it.
+- Use `.handleAsync(Def, async (payload, signal) => ...)` (or `.handleAllAsync({ ... })`) for async handlers. `.handle()` / `.handleAll()` are synchronous only. An async handler adds `AwaitEffect` to the program's type, so `.run()` is a compile error and only `runAsync()` / `runAsyncWith()` is allowed.
+- Async handlers are invoked lazily through an `Await` thunk: they receive the run's `AbortSignal` (or a never-aborting signal while unwinding) and are not started if the signal has already aborted.
+- Nested programs can have async handlers. The thunk is yielded upward as an `Await` effect, and the outermost `runAsync()` / `runAsyncWith()` runs and awaits it.
 
 `.handle(Await, ...)` catches *every* await in the program. To intercept one specific operation, declare a named effect for it, and give it an async handler in production:
 
@@ -90,8 +91,8 @@ const prog = program(function* () {
   return yield* awaitP(() => res.json());          // a plain await, not intercepted
 });
 
-prog.handle(Fetch, async (url) => resume(await fetch(url))).runAsync(); // production
-prog.handle(Fetch, () => resume(Response.json([]))).runAsync();         // test: no network
+prog.handleAsync(Fetch, async (url, signal) => resume(await fetch(url, { signal }))).runAsync(); // production
+prog.handle(Fetch, () => resume(Response.json([]))).runAsync();                                  // test: no network
 ```
 
 ### Cancellation
@@ -188,7 +189,7 @@ await pipeline
 
 The rules:
 
-- Effects of spawned programs (and `child<E>()` handles) bubble out into the result type of `scoped` alongside the body's own effects. Handlers attached with `.handle()` or `.handleAll()` on `scoped`—or on any enclosing `Program`—are shared with both the body and every spawned task (a spawned task's own `.handle()` handlers still run first).
+- Effects of spawned programs (and `child<E>()` handles) bubble out into the result type of `scoped` alongside the body's own effects. Handlers attached with `.handle()` / `.handleAsync()` (or `.handleAll()` / `.handleAllAsync()`) on `scoped`—or on any enclosing `Program`—are shared with both the body and every spawned task (a spawned task's own handlers still run first). Async handlers receive the task's or scope's `AbortSignal`, so in-flight handler work is notified on cancellation.
 - If an enclosing handler returns `cancel(value)` inside a spawned task, the scope aborts and unwinds all siblings and resources, and the cancel routes cleanly back to the owning `.handle()` frame.
 - When the body ends, the scope unwinds its stack in reverse order, as a `Scope` does. A `scoped` program is therefore async: run it with `runAsync` or `runAsyncWith`.
 - If a task fails, the scope aborts. The body stops at its next await (including async handlers), its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).

@@ -155,9 +155,11 @@ describe("scoped: failures and cancellation", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
-  test("a failing task interrupts the body even while it awaits an async handler", async () => {
+  test("a failing task interrupts the body and aborts its in-flight async handler's signal", async () => {
     const Fetch = effect("Fetch")<string, string>();
     const log: string[] = [];
+    let handlerSignal: AbortSignal | undefined;
+    let handlerStopped = false;
     const prog = scoped("test", function* () {
       yield* spawn(
         "boom",
@@ -175,8 +177,10 @@ describe("scoped: failures and cancellation", () => {
     });
     const started = performance.now();
     const error = await prog
-      .handle(Fetch, async () => {
-        await sleep(10_000);
+      .handleAsync(Fetch, async (_url, signal) => {
+        handlerSignal = signal;
+        await sleep(10_000, signal);
+        handlerStopped = true;
         return resume("late");
       })
       .runAsync()
@@ -184,7 +188,10 @@ describe("scoped: failures and cancellation", () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toBe("task boom");
     expect(log).toEqual(["body cleanup"]);
+    expect(handlerSignal?.aborted).toBe(true);
     expect(performance.now() - started).toBeLessThan(1000);
+    await sleep(1);
+    expect(handlerStopped).toBe(true);
   });
 
   test("a cleanup error after a task failure gives a SuppressedError", async () => {
@@ -347,7 +354,7 @@ describe("scoped: handlers via .handle()", () => {
     expect(logs).toEqual(["ask=10", "outer=99"]);
   });
 
-  test("async handlers attached via .handle() work inside spawned tasks", async () => {
+  test("async handlers attached via .handleAsync() work inside spawned tasks", async () => {
     const logs: string[] = [];
     const prog = scoped("test", function* () {
       const t = yield* spawn(
@@ -361,7 +368,7 @@ describe("scoped: handlers via .handle()", () => {
       return yield* join(t);
     });
     const result = await prog
-      .handle(Ask, async () => {
+      .handleAsync(Ask, async () => {
         await sleep(5);
         return resume(42);
       })
@@ -369,6 +376,134 @@ describe("scoped: handlers via .handle()", () => {
       .runAsync();
     expect(result).toBe(42);
     expect(logs).toEqual(["got 42"]);
+  });
+
+  test("scope termination aborts the AbortSignal of an in-flight async handler in a spawned task", async () => {
+    const Fetch = effect("Fetch")<string, string>();
+    const aborted: string[] = [];
+    const prog = scoped("test", function* () {
+      yield* spawn(
+        "worker",
+        program(function* () {
+          yield* Fetch("slow");
+        }),
+      );
+      yield* awaitP(() => sleep(5));
+      return "done";
+    });
+    const result = await prog
+      .handleAsync(Fetch, async (url, signal) => {
+        const finished = await sleep(10_000, signal);
+        if (!finished) aborted.push(url);
+        return resume("late");
+      })
+      .runAsync();
+    expect(result).toBe("done");
+    await sleep(1);
+    expect(aborted).toEqual(["slow"]);
+  });
+
+  test("cancelling a single task aborts its in-flight async handler without affecting siblings", async () => {
+    const Fetch = effect("Fetch")<string, string>();
+    let cancelledSignal: AbortSignal | undefined;
+    let siblingAbortedDuringWork: boolean | undefined;
+    const prog = scoped("test", function* () {
+      const a = yield* spawn(
+        "a",
+        program(function* () {
+          return yield* Fetch("a");
+        }),
+      );
+      const b = yield* spawn(
+        "b",
+        program(function* () {
+          return yield* Fetch("b");
+        }),
+      );
+      yield* awaitP(() => sleep(2));
+      a.cancel("drop a");
+      return yield* join(b);
+    });
+    const result = await prog
+      .handleAsync(Fetch, async (url, signal) => {
+        if (url === "a") {
+          cancelledSignal = signal;
+          await sleep(10_000, signal);
+          return resume("late");
+        }
+        await sleep(10, signal);
+        siblingAbortedDuringWork = signal.aborted;
+        return resume("ok-b");
+      })
+      .runAsync();
+    expect(result).toBe("ok-b");
+    expect(cancelledSignal?.aborted).toBe(true);
+    expect(cancelledSignal?.reason).toBe("drop a");
+    expect(siblingAbortedDuringWork).toBe(false);
+  });
+
+  test("async handlers in task and body finally blocks receive a shielded signal during scope termination", async () => {
+    const Flush = effect("Flush")<string>();
+    const flushed: Array<{ label: string; aborted: boolean }> = [];
+    const prog = scoped("test", function* () {
+      yield* spawn(
+        "worker",
+        program(function* () {
+          try {
+            yield* awaitP((signal) => sleep(10_000, signal));
+          } finally {
+            yield* Flush("worker");
+          }
+        }),
+      );
+      try {
+        yield* awaitP((signal) => sleep(10_000, signal));
+      } finally {
+        yield* Flush("body");
+      }
+    });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort("shutdown"), 5);
+    const error = await prog
+      .handleAsync(Flush, async (label, signal) => {
+        await sleep(5, signal);
+        flushed.push({ label, aborted: signal.aborted });
+        return resume();
+      })
+      .runAsyncWith({ signal: controller.signal })
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(flushed.toSorted((a, b) => a.label.localeCompare(b.label))).toEqual([
+      { label: "body", aborted: false },
+      { label: "worker", aborted: false },
+    ]);
+  });
+
+  test("sync abort before an async handler in scoped body never invokes the handler", async () => {
+    const Fetch = effect("Fetch")<string, string>();
+    const controller = new AbortController();
+    let started = false;
+    const log: string[] = [];
+    const prog = scoped("test", function* () {
+      controller.abort("sync");
+      try {
+        yield* Fetch("never");
+      } finally {
+        yield* awaitP(() => sleep(1));
+        log.push("cleanup");
+      }
+    });
+    const error = await prog
+      .handleAsync(Fetch, async () => {
+        started = true;
+        return resume("nope");
+      })
+      .runAsyncWith({ signal: controller.signal })
+      .catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(error.reason).toBe("sync");
+    expect(started).toBe(false);
+    expect(log).toEqual(["cleanup"]);
   });
 
   test("a child handle spawns from outside code, inherits .handle() handlers, and refuses work after the run", async () => {

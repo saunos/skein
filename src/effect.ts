@@ -203,14 +203,29 @@ export function settleOrAbort(start: AwaitThunk, signal: AbortSignal): Promise<S
 // Handlers
 // ---------------------------------------------------------------------------
 
-/** A handler for effect E. May be async; async handlers require `runAsync()`. */
-export type Handler<E, C = unknown> = (
-  payload: PayloadOf<E>,
-) => Control<ResumeOf<E>, C> | Promise<Control<ResumeOf<E>, C>>;
+/** A synchronous handler for effect E. */
+export type Handler<E, C = unknown> = (payload: PayloadOf<E>) => Control<ResumeOf<E>, C>;
 
-/** Handler table keyed by tag, for handling several effects in one call. */
+/**
+ * An async handler for effect E. Requires `runAsync()` / `runAsyncWith()`.
+ *
+ * Receives the `AbortSignal` of the current run (or a never-aborting signal
+ * while unwinding) so in-flight work can stop when the run or enclosing scope
+ * is cancelled. Not invoked at all if the signal has already aborted.
+ */
+export type AsyncHandler<E, C = unknown> = (
+  payload: PayloadOf<E>,
+  signal: AbortSignal,
+) => PromiseLike<Control<ResumeOf<E>, C>>;
+
+/** Handler table keyed by tag, for handling several synchronous effects in one call. */
 export type Handlers<E extends AnyEffect> = {
   [Tag in E["tag"]]?: Handler<Extract<E, { tag: Tag }>>;
+};
+
+/** Handler table keyed by tag, for handling several async effects in one call. */
+export type AsyncHandlers<E extends AnyEffect> = {
+  [Tag in E["tag"]]?: AsyncHandler<Extract<E, { tag: Tag }>>;
 };
 
 /** Tags in `H` whose handler is definitely present (not optional / `undefined`). */
@@ -221,23 +236,10 @@ type HandledTags<H> = {
 /** What a handler may cancel with, read off its (possibly async) return type. */
 export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret ? CancelOf<Awaited<Ret>> : never;
 
-/**
- * `AwaitEffect` if the handler can return a Promise, else `never`.
- *
- * Attaching an async handler doesn't remove the need for async — it turns the
- * handled effect into an Await, which still has to be interpreted. Tracking it
- * in `E` makes `.run()` a compile error for such programs instead of a
- * runtime one. Distributes over unions of handlers and of return types.
- */
-type AsyncOf<H> = H extends (...args: never[]) => infer Ret
-  ? Ret extends PromiseLike<unknown>
-    ? AwaitEffect
-    : never
-  : never;
-
 // ---------------------------------------------------------------------------
 // Internal handler-environment protocol (used by `scoped` to share `.handle()`
-// handlers with concurrent tasks and route `cancel()` back to the owning frame)
+// / `.handleAsync()` handlers with concurrent tasks and route `cancel()` back
+// to the owning frame)
 // ---------------------------------------------------------------------------
 
 const CAPTURE_HANDLERS_TAG = "eff/CaptureHandlers";
@@ -248,9 +250,17 @@ interface CancelFramePayload {
   readonly value: unknown;
 }
 
+type AnySyncHandler = (payload: unknown) => Control<unknown, unknown>;
+type AnyAsyncHandler = (payload: unknown, signal: AbortSignal) => PromiseLike<Control<unknown, unknown>>;
+
+/** Stored handler entry, distinguishing sync handlers from lazy async handlers. */
+export type HandlerEntry =
+  | { readonly async: false; readonly fn: AnySyncHandler }
+  | { readonly async: true; readonly fn: AnyAsyncHandler };
+
 /** A handler captured from an enclosing `Program` frame, paired with that run's frame token. */
 export interface BoundHandler {
-  readonly fn: AnyHandler;
+  readonly entry: HandlerEntry;
   readonly frame: symbol;
 }
 
@@ -303,7 +313,6 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 type ProgramFn<E extends AnyEffect, R, Args extends unknown[]> = (...args: Args) => Generator<E, R, unknown>;
 // `any[]` params: the erased body must accept every concrete `ProgramFn<E, R, Args>`.
 type AnyBody = (...args: any[]) => Generator<AnyEffect, unknown, unknown>;
-type AnyHandler = (payload: unknown) => Control<unknown, unknown> | Promise<Control<unknown, unknown>>;
 
 /**
  * The type `[Symbol.iterator]()` returns: a real iterator only when the
@@ -320,10 +329,11 @@ type IteratorOf<E, R, Args extends unknown[]> = [] extends Args
  * A program that may perform effects `E`, finishes with `R`, and takes
  * parameters `Args`.
  *
- * Immutable: every `.handle()` returns a new Program with one fewer effect in
- * `E` (a "typestate" builder), so partially handled programs can be passed
- * around and finished elsewhere. Arguments are supplied last — at `run()`, or
- * via `.with()` — so handlers are attached once and reused across calls.
+ * Immutable: every `.handle()` / `.handleAsync()` returns a new Program with
+ * one fewer effect in `E` (a "typestate" builder), so partially handled
+ * programs can be passed around and finished elsewhere. Arguments are supplied
+ * last — at `run()`, or via `.with()` — so handlers are attached once and
+ * reused across calls.
  *
  * A Program without pending arguments is iterable, so `yield* subProgram`
  * inside another program runs it with its own handlers and forwards any
@@ -332,35 +342,62 @@ type IteratorOf<E, R, Args extends unknown[]> = [] extends Args
 export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   constructor(
     private readonly body: AnyBody,
-    private readonly handlers: ReadonlyMap<string, AnyHandler> = new Map(),
+    private readonly handlers: ReadonlyMap<string, HandlerEntry> = new Map(),
     /** Arguments bound by `.with()`; `undefined` until then. */
     private readonly boundArgs?: readonly unknown[],
     /** Captured outer handlers used as fallbacks underneath `this.handlers`. */
     private readonly inherited?: HandlerEnv,
   ) {}
 
-  /**
-   * Attach a handler for one effect, removing it from the unhandled set.
-   * An async handler adds `AwaitEffect` to the set (see `AsyncOf`).
-   */
+  /** Attach a synchronous handler for one effect, removing it from the unhandled set. */
   handle<Tag extends E["tag"], H extends Handler<Extract<E, { tag: Tag }>>>(
     def: { readonly tag: Tag },
     handler: H,
-  ): Program<Exclude<E, { tag: Tag }> | AsyncOf<H>, R | CancelOfHandler<H>, Args> {
-    const handlers = new Map(this.handlers).set(def.tag, handler as AnyHandler);
+  ): Program<Exclude<E, { tag: Tag }>, R | CancelOfHandler<H>, Args> {
+    const handlers = new Map(this.handlers).set(def.tag, { async: false, fn: handler as AnySyncHandler });
     return new Program(this.body, handlers, this.boundArgs, this.inherited);
   }
 
-  /** Attach several handlers at once, keyed by effect tag. */
+  /**
+   * Attach an async handler for one effect, removing it from the unhandled set
+   * and adding `AwaitEffect` (so `.run()` is a compile error; use `runAsync()`
+   * or `runAsyncWith()`).
+   *
+   * Unlike `.handle()`, the handler is invoked lazily through an `Await` thunk:
+   * it receives the run's `AbortSignal` (or a non-aborting signal while
+   * unwinding) and is never called if the signal has already aborted.
+   */
+  handleAsync<Tag extends E["tag"], H extends AsyncHandler<Extract<E, { tag: Tag }>>>(
+    def: { readonly tag: Tag },
+    handler: H,
+  ): Program<Exclude<E, { tag: Tag }> | AwaitEffect, R | CancelOfHandler<H>, Args> {
+    const handlers = new Map(this.handlers).set(def.tag, { async: true, fn: handler as AnyAsyncHandler });
+    return new Program(this.body, handlers, this.boundArgs, this.inherited);
+  }
+
+  /** Attach several synchronous handlers at once, keyed by effect tag. */
   handleAll<H extends Handlers<E>>(
     handlers: H,
+  ): Program<Exclude<E, { tag: HandledTags<H> }>, R | CancelOfHandler<H[keyof H]>, Args> {
+    const merged = new Map(this.handlers);
+    for (const [tag, h] of Object.entries(handlers)) {
+      if (h) merged.set(tag, { async: false, fn: h as AnySyncHandler });
+    }
+    return new Program(this.body, merged, this.boundArgs, this.inherited);
+  }
+
+  /** Attach several async handlers at once, keyed by effect tag. */
+  handleAllAsync<H extends AsyncHandlers<E>>(
+    handlers: H,
   ): Program<
-    Exclude<E, { tag: HandledTags<H> }> | AsyncOf<H[keyof H]>,
+    Exclude<E, { tag: HandledTags<H> }> | (Exclude<H[keyof H], undefined> extends never ? never : AwaitEffect),
     R | CancelOfHandler<H[keyof H]>,
     Args
   > {
     const merged = new Map(this.handlers);
-    for (const [tag, h] of Object.entries(handlers)) if (h) merged.set(tag, h as AnyHandler);
+    for (const [tag, h] of Object.entries(handlers)) {
+      if (h) merged.set(tag, { async: true, fn: h as AnyAsyncHandler });
+    }
     return new Program(this.body, merged, this.boundArgs, this.inherited);
   }
 
@@ -535,8 +572,8 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   private *perform(eff: AnyEffect, frame: symbol): Generator<AnyEffect, Outcome, unknown> {
     if (eff.tag === CAPTURE_HANDLERS_TAG) {
       const collected = eff.payload as Map<string, BoundHandler>;
-      for (const [tag, fn] of this.handlers) {
-        if (tag !== CANCEL_FRAME_TAG && !collected.has(tag)) collected.set(tag, { fn, frame });
+      for (const [tag, entry] of this.handlers) {
+        if (tag !== CANCEL_FRAME_TAG && !collected.has(tag)) collected.set(tag, { entry, frame });
       }
       if (this.inherited) {
         for (const [tag, bound] of this.inherited) {
@@ -551,28 +588,32 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     }
     const local = this.handlers.get(eff.tag);
     const bound = local ? undefined : this.inherited?.get(eff.tag);
-    const handler = local ?? bound?.fn;
+    const entry = local ?? bound?.entry;
+    let ctl: Control<unknown, unknown>;
     try {
       // Not ours: forward to the enclosing handler, pass its answer back.
-      if (!handler) return { kind: "next", value: yield eff };
-      let ctl = handler(eff.payload);
-      if (isPromiseLike(ctl)) {
-        const pending = Promise.resolve(ctl);
-        // Mark rejected promises as handled so an outer abort that skips
-        // starting the await thunk never produces an unhandled rejection.
-        pending.then(undefined, () => {});
-        ctl = (yield awaitP(() => pending)) as Control<unknown, unknown>;
+      if (!entry) return { kind: "next", value: yield eff };
+      if (entry.async) {
+        // Yield as a lazy Await thunk so the driver passes its AbortSignal and
+        // skips invoking the handler if the signal has already aborted.
+        ctl = (yield awaitP((signal) => entry.fn(eff.payload, signal))) as Control<unknown, unknown>;
+      } else {
+        ctl = entry.fn(eff.payload);
       }
-      if (ctl.kind === "cancel") {
-        if (bound) yield* cancelToFrame(bound.frame, ctl.value);
-        return ctl;
-      }
-      return { kind: "next", value: ctl.value };
     } catch (err) {
       // A handler failure (here or further out) surfaces inside the
       // program at the `yield*` site, so it can try/catch it.
       return { kind: "throw", value: err };
     }
+    if (isPromiseLike(ctl)) {
+      Promise.resolve(ctl).then(undefined, () => {});
+      throw new TypeError(`Handler for "${eff.tag}" returned a Promise; use handleAsync() instead of handle()`);
+    }
+    if (ctl.kind === "cancel") {
+      if (bound) yield* cancelToFrame(bound.frame, ctl.value);
+      return ctl;
+    }
+    return { kind: "next", value: ctl.value };
   }
 }
 

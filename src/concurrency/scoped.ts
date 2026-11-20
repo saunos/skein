@@ -213,14 +213,8 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     const runSignal = yield* currentSignal();
     const scope = new Scope(name);
     let interrupted = false;
-    let awaitInFlight = false;
     // Rule: a cancel of the run is a hard stop. All tasks see it at once.
-    // If an await is currently in flight, the outer driver is about to unwind
-    // us, so mark `interrupted` synchronously so body cleanup is shielded.
-    const stopOnRunAbort = onAbort(runSignal, () => {
-      if (awaitInFlight) interrupted = true;
-      scope.cancel(runSignal.reason);
-    });
+    const stopOnRunAbort = onAbort(runSignal, () => scope.cancel(runSignal.reason));
     // One signal for the body's awaits: the run, or a task failure.
     const interruptSignal = AbortSignal.any([runSignal, scope.signal]);
 
@@ -230,43 +224,40 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
      * handler cancels the body with INTERRUPTED. The body then unwinds, and
      * its cleanup awaits come back here and run shielded.
      */
-    const awaitHandler = (
+    const awaitHandler = async (
       start: AwaitThunk,
-    ): Control<unknown, typeof INTERRUPTED> | Promise<Control<unknown, typeof INTERRUPTED>> => {
-      if (interrupted) return (async () => resume(await start(SHIELDED)))();
-      if (runSignal.aborted) {
-        // Yield an already-settled promise without starting `start`, so the
-        // outer driver observes the abort and raises its cleanup shield before
-        // the body's `finally` blocks run.
+      outerSignal: AbortSignal,
+    ): Promise<Control<unknown, typeof INTERRUPTED>> => {
+      // Shielded cleanup: either we were interrupted by a task failure, or the
+      // outer driver is unwinding us (its signal is now NEVER_ABORTED/SHIELDED
+      // even though `runSignal` already aborted).
+      if (interrupted || (runSignal.aborted && !outerSignal.aborted)) {
         interrupted = true;
-        return Promise.resolve(cancel(INTERRUPTED));
+        return resume(await start(SHIELDED));
       }
       if (scope.signal.aborted) {
         interrupted = true;
         return cancel(INTERRUPTED);
       }
-      awaitInFlight = true;
-      return settleOrAbort(start, interruptSignal).then((settled) => {
-        awaitInFlight = false;
-        if (settled.kind === "aborted" || (settled.kind === "throw" && settled.value instanceof CancelToFrame)) {
-          interrupted = true;
-          return cancel(INTERRUPTED);
-        }
-        if (settled.kind === "throw") throw settled.value;
-        return resume(settled.value);
-      });
+      const settled = await settleOrAbort(start, interruptSignal);
+      if (settled.kind === "aborted" || (settled.kind === "throw" && settled.value instanceof CancelToFrame)) {
+        interrupted = true;
+        return cancel(INTERRUPTED);
+      }
+      if (settled.kind === "throw") throw settled.value;
+      return resume(settled.value);
     };
 
     // Layer `awaitHandler` outside `bodyProg` (which holds `env`) so that
-    // async handlers from outer `.handle()` calls are also interrupted if a
-    // sibling task fails.
+    // async handlers from outer `.handleAsync()` calls are also interrupted
+    // and receive `interruptSignal` if a sibling task fails.
     const bodyProg = withHandlerEnv(
       new Program<AnyEffect, unknown>(() => body(...args)).handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>),
       env,
     );
     const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
       return yield* bodyProg;
-    }).handle(Await, awaitHandler);
+    }).handleAsync(Await, awaitHandler);
 
     // Set if the body throws, so that a dispose error can carry it.
     let bodyFailure: { error: unknown } | undefined;

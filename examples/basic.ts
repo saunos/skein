@@ -30,9 +30,9 @@ console.log("sync result:", result);
 const real = await readConfig
   .handleAll({
     Log: (msg) => (console.log(`[log] ${msg}`), resume()),
-    FileRead: async (path) => resume(await Bun.file(path).text().catch(() => "")),
     Cancel: (reason) => cancel(`cancelled: ${reason}`),
   })
+  .handleAsync(FileRead, async (path) => resume(await Bun.file(path).text().catch(() => "")))
   .runAsync();
 
 console.log("async result:", real);
