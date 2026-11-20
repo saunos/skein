@@ -101,24 +101,33 @@ The rule of structured concurrency: a task cannot live longer than the block tha
 
 ### Scope
 
-A `Scope` is a task group. When you leave a block that has `await using scope`, the scope cancels all tasks that still run. Then it waits for them to stop.
+A `Scope` is a task group and a resource stack in one object. It owns an `AsyncDisposableStack`. Each task, child scope and resource that you give to the scope goes onto that stack. When you leave a block that has `await using scope`, the scope unwinds the stack in reverse order, one entry at a time:
+
+- For a task, it cancels the task and waits for the task to stop.
+- For a resource, it disposes the resource.
 
 ```ts
-import { Scope, sleep } from "@saunos/effects/concurrency";
+import { Channel, Scope, sleep } from "@saunos/effects/concurrency";
 
 {
-  await using scope = new Scope("work");
-  scope.spawn("poll", async (task) => {
-    while (await sleep(1000, task.signal)) await poll();
-  });
-  scope.spawn("serve", (task) => serve(task.signal));
+  await using scope = new Scope("pipeline");
+  const queue = new Channel<Job>(100);
+  const consumer = scope.spawn("consumer", (task) => drain(queue, task.signal));
+  scope.defer(() => consumer.settled); // 3. wait until the consumer drains the queue
+  scope.use(queue);                    // 2. close the queue
+  scope.spawn("producer", (task) => produce(queue, task.signal)); // 1. stop the producer
   await untilShutdown();
-} // here, both tasks are cancelled and finished
+} // here, the producer is stopped, the queue is closed and drained, and the consumer is finished
 ```
 
-- If a task throws an error, the scope cancels the other tasks. Disposal of the scope then throws the first error again.
-- `scope.child(name)` makes a nested scope. The parent cancels the child, and an error in the child cancels the parent.
+The registration order is the shutdown order. A task that the unwind has not reached yet continues to run. Thus, in the example, the consumer reads all the values in the queue before it stops.
+
+- `scope.use(resource)`, `scope.adopt(value, fn)` and `scope.defer(fn)` work as they do on an `AsyncDisposableStack`.
+- `task.settled` resolves when the task stops, also if the task fails. It never rejects, so you can give it to `scope.defer`.
+- If a task throws an error, the scope cancels its signal immediately, and all tasks see the abort at the same time. Disposal of the scope then throws the first error again. If a cleanup step also throws an error, disposal throws a `SuppressedError`: `error` is the cleanup error and `suppressed` is the task error.
+- `scope.child(name)` makes a nested scope and puts it on the stack. The parent cancels the child, and an error in the child cancels the parent.
 - `task.cancel()` cancels one task. The scope continues.
+- After disposal starts, the scope does not accept new tasks or resources.
 - Cancellation is cooperative. Give `task.signal` to each operation that can wait.
 
 ### Channel

@@ -4,8 +4,8 @@
  *
  * The rule structured concurrency enforces: no task outlives the block that
  * started it. Tasks are spawned into a `Scope`, and leaving a block that
- * `await using`s the scope cancels whatever is still running and waits for it
- * to finish. Lifetimes then nest like the code does, so there are no stray
+ * `await using`s the scope stops whatever is still running, in reverse order
+ * of registration, and waits for it to finish. Lifetimes then nest like the code does, so there are no stray
  * background promises and no forgotten timers. Prior art: Trio's nurseries,
  * Kotlin's `coroutineScope`, Java's `StructuredTaskScope`.
  *
@@ -69,6 +69,8 @@ export class Task<T> implements TaskHandle, AsyncDisposable {
   readonly #controller = new AbortController();
   readonly signal: AbortSignal;
   readonly result: Promise<T>;
+  /** Resolves when the task stops, also if it fails. Never rejects, so it is safe to give to `Scope.defer`. */
+  readonly settled: Promise<void>;
 
   /** Use `Scope.spawn`. The body starts synchronously, running until its first `await`. */
   constructor(
@@ -79,6 +81,10 @@ export class Task<T> implements TaskHandle, AsyncDisposable {
     this.signal = AbortSignal.any([parent, this.#controller.signal]);
     // The async IIFE turns a synchronous throw in `body` into a rejection.
     this.result = (async () => body(this))();
+    this.settled = this.result.then(
+      () => {},
+      () => {},
+    );
   }
 
   cancel(reason?: unknown): void {
@@ -87,29 +93,42 @@ export class Task<T> implements TaskHandle, AsyncDisposable {
 
   async [Symbol.asyncDispose](): Promise<void> {
     this.cancel();
-    await this.result.catch(() => {});
+    await this.settled;
   }
 }
 
 /**
- * A task group. Tasks are spawned into it, and its lifetime bounds theirs:
+ * A task group and a resource stack in one object. A scope owns an
+ * `AsyncDisposableStack`, and every task, child scope and resource that you
+ * give to the scope goes onto that stack:
  *
- *   await using scope = new Scope("work");
- *   scope.spawn("a", (task) => doA(task.signal));
- *   scope.spawn("b", (task) => doB(task.signal));
- *   // leaving the block: cancel a and b if still running, wait for both
+ *   await using scope = new Scope("pipeline");
+ *   const queue = new Channel<Job>(100);
+ *   const consumer = scope.spawn("consumer", (task) => drain(queue, task.signal));
+ *   scope.defer(() => consumer.settled); // 3. wait until the consumer drains the queue
+ *   scope.use(queue); // 2. close the queue
+ *   scope.spawn("producer", (task) => produce(queue, task.signal)); // 1. stop the producer
  *
- * Fail-fast: if a task rejects, the whole scope (siblings and child scopes)
- * is cancelled, the failure propagates to the parent scope, and disposing
- * rethrows the first error. A task that should not take its siblings down
- * catches its own errors.
+ * Disposal unwinds the stack in reverse order (LIFO), one entry at a time.
+ * A task entry cancels that task and waits for it. A task that the unwind has
+ * not reached yet continues to run. Thus the registration order is the
+ * shutdown order, and a graceful shutdown (stop the producers, close the
+ * queue, let the consumers drain) needs no hand-written code.
+ *
+ * Fail-fast: if a task rejects, the scope cancels its signal at once. All
+ * tasks and child scopes see the abort together, and the failure propagates to
+ * the parent scope. The unwind continues, and disposal rethrows the first
+ * failure. If a cleanup step also throws, disposal throws a `SuppressedError`
+ * (the same convention as `AsyncDisposableStack`): `error` is the cleanup
+ * error and `suppressed` is the task failure. A task that must not stop its
+ * siblings catches its own errors.
  */
 export class Scope implements AsyncDisposable {
   readonly #controller = new AbortController();
-  readonly #tasks = new Set<Task<unknown>>();
-  readonly #children = new Set<Scope>();
+  readonly #stack = new AsyncDisposableStack();
   readonly #parent: Scope | undefined;
   #failure: { error: unknown } | undefined;
+  #closing = false;
   readonly signal: AbortSignal;
 
   constructor(
@@ -120,32 +139,82 @@ export class Scope implements AsyncDisposable {
     this.signal = parent ? AbortSignal.any([parent.signal, this.#controller.signal]) : this.#controller.signal;
   }
 
-  /** A nested scope: cancelled with this one, disposed before this one finishes disposing. */
+  /** True after disposal starts. After that, the scope accepts no new tasks or resources. */
+  get closing(): boolean {
+    return this.#closing;
+  }
+
+  /**
+   * Put a resource on the stack, and return it. Disposal of the scope
+   * disposes the resource after all entries that you add later.
+   * `null` and `undefined` are accepted and ignored, as in `AsyncDisposableStack.use`.
+   * Throws if disposal has started. In that case the caller still owns the resource.
+   */
+  use<T extends AsyncDisposable | Disposable | null | undefined>(resource: T): T {
+    this.#assertOpen("use a resource");
+    return this.#stack.use(resource);
+  }
+
+  /** Put a value that is not disposable on the stack, with the function that cleans it up. */
+  adopt<T>(value: T, onDispose: (value: T) => PromiseLike<void> | void): T {
+    this.#assertOpen("adopt a value");
+    return this.#stack.adopt(value, onDispose);
+  }
+
+  /** Put a cleanup function on the stack. Disposal awaits it if it returns a promise. */
+  defer(onDispose: () => PromiseLike<void> | void): void {
+    this.#assertOpen("defer a cleanup");
+    this.#stack.defer(onDispose);
+  }
+
+  /**
+   * Make a nested scope and put it on the stack. The parent cancels the child,
+   * and a failure in the child cancels the parent. When the unwind of the
+   * parent gets to the child, the child unwinds its own stack.
+   */
   child(name: string): Scope {
+    this.#assertOpen(`make child scope "${name}"`);
     const child = new Scope(name, this);
-    this.#children.add(child);
+    // Use #unwind, not dispose: a failure in the child already got to this
+    // scope through #fail, so a rethrow here would report it two times.
+    // Errors from the cleanup steps of the child still come through.
+    this.#stack.defer(() => child.#unwind());
     return child;
   }
 
-  /** Start `body` as a task of this scope. Throws if the scope is already cancelled. */
+  /**
+   * Start `body` as a task of this scope, and put the task on the stack.
+   * Throws if the scope is cancelled or if disposal has started.
+   */
   spawn<T>(name: string, body: (task: TaskHandle) => Promise<T>): Task<T> {
+    this.#assertOpen(`spawn "${name}"`);
     if (this.signal.aborted) throw new Error(`cannot spawn "${name}": scope "${this.name}" is cancelled`);
     const task = new Task(name, this.signal, body);
-    this.#tasks.add(task);
-    // Attaching this handler also marks the rejection as handled, so a failed
-    // task never becomes an "unhandled rejection". It surfaces from dispose instead.
+    // An AsyncDisposableStack cannot remove entries. So the stack entry holds
+    // the task through this variable, and the variable is cleared when the task
+    // settles. A scope that runs many short tasks then keeps only one small
+    // closure for each finished task, not the task and its result.
+    let running: Task<T> | undefined = task;
+    // A rejection handler here also marks the rejection as handled, so a failed
+    // task never becomes an "unhandled rejection". It comes out of dispose instead.
     task.result.then(
-      () => this.#tasks.delete(task),
+      () => (running = undefined),
       (error) => {
-        this.#tasks.delete(task);
+        running = undefined;
         this.#fail(error);
       },
     );
+    this.#stack.defer(() => running?.[Symbol.asyncDispose]());
     return task;
   }
 
+  /** Abort the signal of the scope: all its tasks and child scopes see the abort together. */
   cancel(reason?: unknown): void {
     this.#controller.abort(reason);
+  }
+
+  #assertOpen(action: string): void {
+    if (this.#closing) throw new Error(`cannot ${action}: scope "${this.name}" is closing`);
   }
 
   #fail(error: unknown): void {
@@ -155,17 +224,33 @@ export class Scope implements AsyncDisposable {
     if (this.#parent) this.#parent.#fail(error);
   }
 
-  /** Cancel everything still running, wait for all of it, rethrow the first failure. */
-  async [Symbol.asyncDispose](): Promise<void> {
-    this.cancel();
-    // spawn() refuses once cancelled, so these sets only shrink; loop until empty.
-    while (this.#children.size > 0 || this.#tasks.size > 0) {
-      await Promise.allSettled([
-        ...[...this.#children].map((child) => child[Symbol.asyncDispose]()),
-        ...[...this.#tasks].map((task) => task.result),
-      ]);
+  /**
+   * Unwind the stack in LIFO order, then abort the signal. Throws only the
+   * errors of the cleanup steps; task failures go through #fail. A second call
+   * does nothing, because `disposeAsync` on a disposed stack does nothing.
+   */
+  async #unwind(): Promise<void> {
+    this.#closing = true;
+    try {
+      await this.#stack.disposeAsync();
+    } finally {
+      // Every entry has stopped. The abort is for code that holds the signal after this point.
+      this.cancel();
     }
-    if (this.#parent) this.#parent.#children.delete(this);
+  }
+
+  /** Unwind the stack, then rethrow the first task failure (see the class comment for `SuppressedError`). */
+  async [Symbol.asyncDispose](): Promise<void> {
+    let cleanup: { error: unknown } | undefined;
+    try {
+      await this.#unwind();
+    } catch (error) {
+      cleanup = { error };
+    }
+    if (this.#failure && cleanup) {
+      throw new SuppressedError(cleanup.error, this.#failure.error, `scope "${this.name}": cleanup failed after a task failed`);
+    }
     if (this.#failure) throw this.#failure.error;
+    if (cleanup) throw cleanup.error;
   }
 }

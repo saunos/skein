@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { CLOSED, Channel } from "../src/concurrency/channel.ts";
 import { Scope, hold, sleep } from "../src/concurrency/scope.ts";
 
 describe("Scope", () => {
@@ -62,10 +63,108 @@ describe("Scope", () => {
     expect(scope.signal.aborted).toBe(false);
   });
 
-  test("spawning into a cancelled scope throws", async () => {
+  test("a cancelled or closing scope refuses new work", async () => {
+    const cancelled = new Scope("test");
+    cancelled.cancel();
+    expect(() => cancelled.spawn("late", async () => {})).toThrow(/cancelled/);
+
+    const closed = new Scope("test");
+    await closed[Symbol.asyncDispose]();
+    expect(closed.closing).toBe(true);
+    expect(() => closed.spawn("late", async () => {})).toThrow(/closing/);
+    expect(() => closed.defer(() => {})).toThrow(/closing/);
+    expect(() => closed.use({ [Symbol.dispose]() {} })).toThrow(/closing/);
+  });
+});
+
+describe("Scope as a resource stack", () => {
+  test("disposal unwinds tasks, resources and cleanups in reverse order, one at a time", async () => {
+    const log: string[] = [];
+    const task = (name: string) => async (t: { signal: AbortSignal }) => {
+      await sleep(10_000, t.signal);
+      log.push(`${name} stopped`);
+    };
+    {
+      await using scope = new Scope("test");
+      scope.spawn("a", task("a"));
+      scope.defer(() => void log.push("deferred"));
+      scope.use({ [Symbol.dispose]: () => void log.push("resource") });
+      scope.adopt("value", (v) => void log.push(`adopted ${v}`));
+      scope.spawn("b", task("b"));
+      await sleep(5);
+    }
+    expect(log).toEqual(["b stopped", "adopted value", "resource", "deferred", "a stopped"]);
+  });
+
+  test("a graceful shutdown: stop the producer, close the queue, let the consumer drain", async () => {
+    const consumed: number[] = [];
+    let produced = 0;
+    {
+      await using scope = new Scope("pipeline");
+      const queue = new Channel<number>(5);
+      const consumer = scope.spawn("consumer", async (t) => {
+        // The consumer reads until the queue is closed and empty. Its signal
+        // aborts only after the deferred wait below, so it is never cut short.
+        for (let n = await queue.take(t.signal); n !== CLOSED; n = await queue.take(t.signal)) {
+          await sleep(1);
+          consumed.push(n);
+        }
+      });
+      scope.defer(() => consumer.settled);
+      scope.use(queue);
+      scope.spawn("producer", async (t) => {
+        while (await queue.send(produced, t.signal)) produced++;
+      });
+      await sleep(20);
+    }
+    expect(produced).toBeGreaterThan(5);
+    // Every value that the queue accepted got to the consumer.
+    expect(consumed).toEqual(Array.from({ length: produced }, (_, i) => i));
+  });
+
+  test("a failure cancels every entry at once, and a cleanup error is reported with it", async () => {
+    let stillRunningWhenCleanupRan: boolean | undefined;
     const scope = new Scope("test");
-    await scope[Symbol.asyncDispose]();
-    expect(() => scope.spawn("late", async () => {})).toThrow(/cancelled/);
+    const sibling = scope.spawn("sibling", (t) => sleep(10_000, t.signal));
+    scope.defer(() => {
+      stillRunningWhenCleanupRan = !sibling.signal.aborted;
+      throw new Error("cleanup");
+    });
+    scope.spawn("boom", async () => {
+      throw new Error("boom");
+    });
+    await sleep(0);
+    expect(sibling.signal.aborted).toBe(true);
+
+    const error = await scope[Symbol.asyncDispose]().catch((e) => e);
+    expect(error).toBeInstanceOf(SuppressedError);
+    expect(error.error.message).toBe("cleanup");
+    expect(error.suppressed.message).toBe("boom");
+    expect(stillRunningWhenCleanupRan).toBe(false);
+  });
+
+  test("the parent reports a child failure once, and a child cleanup error as such", async () => {
+    const parent = new Scope("parent");
+    parent.child("child").spawn("boom", async () => {
+      throw new Error("boom");
+    });
+    await sleep(0);
+    const error = await parent[Symbol.asyncDispose]().catch((e) => e);
+    expect(error).not.toBeInstanceOf(SuppressedError);
+    expect(error.message).toBe("boom");
+
+    const other = new Scope("parent");
+    other.child("child").defer(() => {
+      throw new Error("child cleanup");
+    });
+    expect(other[Symbol.asyncDispose]()).rejects.toThrow("child cleanup");
+  });
+
+  test("a finished task leaves the scope running", async () => {
+    await using scope = new Scope("test");
+    const task = scope.spawn("quick", async () => 42);
+    expect(await task.result).toBe(42);
+    expect(scope.signal.aborted).toBe(false);
   });
 });
 
