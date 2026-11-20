@@ -293,48 +293,72 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    */
   private *iterate(args: readonly unknown[]): Generator<AnyEffect, unknown, unknown> {
     const it = this.body(...(this.boundArgs ?? args));
-    // `input` is fed to the program on the next step; `thrown` says to
-    // deliver it via `it.throw()` instead of `it.next()`.
-    let input: unknown;
-    let thrown = false;
     let done = false;
     try {
-      while (true) {
-        const step = thrown ? it.throw(input) : it.next(input);
-        thrown = false;
-        if (step.done) {
-          done = true;
-          return step.value;
-        }
-        const eff = step.value;
-        const handler = this.handlers.get(eff.tag);
-        try {
-          if (!handler) {
-            // Not ours: forward to the enclosing handler, pass its answer back.
-            input = yield eff;
-            continue;
-          }
-          let ctl = handler(eff.payload);
-          if (ctl instanceof Promise) {
-            const pending = ctl; // const: a closure over the reassigned `let` loses the narrowing
-            ctl = (yield awaitP(() => pending)) as Control<unknown, unknown>;
-          }
-          if (ctl.kind === "cancel") return ctl.value; // `finally` stops the program
-          input = ctl.value;
-        } catch (err) {
-          // A handler failure (here or further out) surfaces inside the
-          // program at the `yield*` site, so it can try/catch it.
-          input = err;
-          thrown = true;
-        }
+      let step = it.next();
+      while (!step.done) {
+        const outcome = yield* this.perform(step.value);
+        if (outcome.kind === "cancel") return outcome.value; // `finally` stops the program
+        step = outcome.kind === "throw" ? it.throw(outcome.value) : it.next(outcome.value);
       }
+      done = true;
+      return step.value;
     } finally {
       // Reached on cancel, or when an outer driver cancels/abandons us:
-      // run the program's own `finally` blocks.
-      if (!done) it.return(undefined);
+      // run the program's own `finally` blocks. Those blocks can perform
+      // effects too (a cleanup that logs or awaits), so `return()` can give
+      // back an effect instead of `done`. We keep handling effects with the
+      // same handlers until the program is done, as in the main loop.
+      if (!done) yield* this.unwind(it);
+    }
+  }
+
+  /**
+   * Stop the program with `it.return()`, and drive its `finally` blocks to
+   * the end. A handler that cancels while the program unwinds stops the
+   * current `finally` block with one more `return()`. That is the same thing
+   * that a cancel does in the main loop. The first cancel value stays the result.
+   */
+  private *unwind(it: Generator<AnyEffect, unknown, unknown>): Generator<AnyEffect, void, unknown> {
+    let step = it.return(undefined);
+    while (!step.done) {
+      const outcome = yield* this.perform(step.value);
+      if (outcome.kind === "cancel") step = it.return(undefined);
+      else step = outcome.kind === "throw" ? it.throw(outcome.value) : it.next(outcome.value);
+    }
+  }
+
+  /**
+   * Interpret one effect that the program yielded.
+   *
+   * Returns what to do with the program next: give it a value (`next`),
+   * throw an error into it (`throw`), or stop it (`cancel`). An effect that
+   * has no handler here goes to the enclosing driver, and its answer comes back.
+   */
+  private *perform(eff: AnyEffect): Generator<AnyEffect, Outcome, unknown> {
+    const handler = this.handlers.get(eff.tag);
+    try {
+      // Not ours: forward to the enclosing handler, pass its answer back.
+      if (!handler) return { kind: "next", value: yield eff };
+      let ctl = handler(eff.payload);
+      if (ctl instanceof Promise) {
+        const pending = ctl; // const: a closure over the reassigned `let` loses the narrowing
+        ctl = (yield awaitP(() => pending)) as Control<unknown, unknown>;
+      }
+      return ctl.kind === "cancel" ? ctl : { kind: "next", value: ctl.value };
+    } catch (err) {
+      // A handler failure (here or further out) surfaces inside the
+      // program at the `yield*` site, so it can try/catch it.
+      return { kind: "throw", value: err };
     }
   }
 }
+
+/** What `perform` tells the frame to do with its program next. */
+type Outcome =
+  | { readonly kind: "next"; readonly value: unknown }
+  | { readonly kind: "throw"; readonly value: unknown }
+  | Cancel<unknown>;
 
 
 export class UnhandledEffectError extends Error {

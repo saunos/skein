@@ -285,3 +285,60 @@ test("type-level checks: arguments", () => {
   // @ts-expect-error — .with() arguments are checked.
   () => askTwice.with(1, 1);
 });
+
+test("a finally block can perform a sync effect after a cancel", () => {
+  const logs: string[] = [];
+  const prog = program(function* () {
+    try {
+      yield* Fail("stop");
+      return "unreachable";
+    } finally {
+      yield* Log("cleanup");
+    }
+  });
+  const result = prog
+    .handle(Fail, (m) => cancel(m))
+    .handle(Log, (m) => (logs.push(m), resume()))
+    .run();
+  expect(result).toBe("stop");
+  expect(logs).toEqual(["cleanup"]);
+});
+
+test("a finally block can await after a cancel (runAsync)", async () => {
+  const order: string[] = [];
+  const prog = program(function* () {
+    try {
+      yield* Fail("stop");
+    } finally {
+      const v = yield* awaitP(() => Bun.sleep(1).then(() => "awaited"));
+      order.push(v);
+    }
+  });
+  expect(await prog.handle(Fail, (m) => cancel(m)).runAsync()).toBe("stop");
+  expect(order).toEqual(["awaited"]);
+});
+
+test("nested finally blocks run innermost first, and their effects reach the outer handlers", () => {
+  const logs: string[] = [];
+  const inner = program(function* () {
+    try {
+      yield* Fail("stop");
+    } finally {
+      yield* Log("inner");
+    }
+  });
+  const outer = program(function* () {
+    try {
+      yield* inner;
+      return "unreachable";
+    } finally {
+      yield* Log("outer");
+    }
+  });
+  const result = outer
+    .handle(Fail, (m) => cancel(m))
+    .handle(Log, (m) => (logs.push(m), resume()))
+    .run();
+  expect(result).toBe("stop");
+  expect(logs).toEqual(["inner", "outer"]);
+});
