@@ -7,13 +7,14 @@ TypeScript utilities for Bun. The package has two entry points:
 | `@saunos/effects/effect` | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
 | `@saunos/effects/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`. |
 
-The two entry points are independent. Neither one imports the other. The exports are the TypeScript source, so there is no build step.
+`effect` imports nothing. `concurrency` imports `effect`, because the Scope effects (`scoped`, `spawn`, ...) are programs. The exports are the TypeScript source, so there is no build step.
 
 ```sh
 bun install
 bun test
 bun run typecheck   # tsc 7.1 beta
 bun run example     # examples/basic.ts
+bun examples/pipeline.ts  # Scope effects: a graceful producer/consumer shutdown
 ```
 
 An example app that uses both entry points is in the sibling directory `../eff-app`.
@@ -38,7 +39,7 @@ prog
   .run(); // 42; .run() is a type error until every effect is handled
 ```
 
-- `cancel(x)` aborts the program, runs its `finally` blocks, and makes `run()` return `x`. The result type widens to `R | X`.
+- `cancel(x)` aborts the program, runs its `finally` blocks, and makes `run()` return `x`. The result type widens to `R | X`. A `finally` block can perform effects too (log, await). The same handlers handle them.
 - `handleAll({ Tag: handler, ... })` attaches several handlers at once.
 - If a handler throws, the error is thrown inside the program at the `yield*` site.
 - A partially handled program is iterable. `yield* sub` inside another program forwards `sub`'s unhandled effects to the outer handlers.
@@ -93,6 +94,31 @@ prog.handle(Fetch, async (url) => resume(await fetch(url))).runAsync(); // produ
 prog.handle(Fetch, () => resume(Response.json([]))).runAsync();         // test: no network
 ```
 
+### Cancellation
+
+`runAsyncWith({ signal }, ...args)` is `runAsync` that you can cancel. `runAsync(...args)` is the same with no signal.
+
+```ts
+const prog = program(function* () {
+  try {
+    const res = yield* awaitP((signal) => fetch(url, { signal })); // the thunk gets the signal of the run
+    return res.status;
+  } finally {
+    yield* awaitP(() => flushLogs()); // shielded: runs to the end, also after an abort
+  }
+});
+
+await prog.runAsyncWith({ signal: AbortSignal.timeout(1000) }); // rejects with CancelledError on timeout
+```
+
+- Each await races the signal. If the signal aborts first, the driver stops waiting, and calls `return()` on the program. Then the promise rejects with `CancelledError`. Its `reason` is the abort reason.
+- The thunk of `awaitP` gets the signal of the run, so the work can stop too. A thunk with no parameter also works.
+- Cleanup is shielded. While the program unwinds, its awaits run to the end and are not raced. Their thunks get a signal that never aborts.
+- If a `finally` block throws during the unwind, the promise rejects with a `SuppressedError`: `error` is the cleanup error, `suppressed` is the `CancelledError`.
+- If the signal has already aborted, the body does not start.
+- `currentSignal()` gives the signal of the run to code that is not an effect: `const signal = yield* currentSignal()`.
+- If the abort and the end of the work come in the same tick, the abort can win. Then the code after the `yield*` does not run, although the work is done. Work that must be recorded (for example, "this value was sent") records it inside the thunk.
+
 ## Concurrency
 
 Structured concurrency for TypeScript, on top of `AbortSignal` and explicit resource management (`using` and `await using`).
@@ -124,11 +150,51 @@ The registration order is the shutdown order. A task that the unwind has not rea
 
 - `scope.use(resource)`, `scope.adopt(value, fn)` and `scope.defer(fn)` work as they do on an `AsyncDisposableStack`.
 - `task.settled` resolves when the task stops, also if the task fails. It never rejects, so you can give it to `scope.defer`.
-- If a task throws an error, the scope cancels its signal immediately, and all tasks see the abort at the same time. Disposal of the scope then throws the first error again. If a cleanup step also throws an error, disposal throws a `SuppressedError`: `error` is the cleanup error and `suppressed` is the task error.
+- If a task throws an error (other than `CancelledError`), the scope cancels its signal immediately, and all tasks see the abort at the same time. Disposal of the scope then throws the first error again. If a cleanup step also throws an error, disposal throws a `SuppressedError`: `error` is the cleanup error and `suppressed` is the task error.
 - `scope.child(name)` makes a nested scope and puts it on the stack. The parent cancels the child, and an error in the child cancels the parent.
 - `task.cancel()` cancels one task. The scope continues.
 - After disposal starts, the scope does not accept new tasks or resources.
 - Cancellation is cooperative. Give `task.signal` to each operation that can wait.
+
+### Scope effects
+
+A program can ask for scope operations as effects. `scoped(name, handlers, body)` interprets them with a new `Scope` for each run:
+
+```ts
+import { Channel, defer, scoped, sleep, spawn, use } from "@saunos/effects/concurrency";
+import { awaitP, resume } from "@saunos/effects/effect";
+
+const pipeline = scoped("pipeline", { Log: (m) => (console.log(m), resume()) }, function* () {
+  const queue = new Channel<number>(10);
+  const consumer = yield* spawn("consumer", consume(queue)); // consume(queue) is a Program
+  yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
+  yield* use(queue);                    // 2. close the queue
+  yield* spawn("producer", produce(queue)); // 1. stop the producer
+  yield* awaitP((signal) => sleep(1000, signal));
+});
+
+await pipeline.runAsyncWith({ signal }); // Program<AwaitEffect, void>
+```
+
+| Effect | Gives back | What it does |
+| --- | --- | --- |
+| `spawn(name, program)` | `Task<R>` | Starts `program` as a task of the scope. |
+| `join(task)` | `R` | Waits for the task, and gives its result. |
+| `use(resource)` | the resource | Puts the resource on the stack of the scope. |
+| `defer(fn)` | nothing | Puts a cleanup step on the stack. |
+| `child<E>(name)` | `ScopeHandle<E>` | Makes a nested scope for code that is not an effect (a callback). The handle can `spawn` and `cancel`, but not dispose. After the run, it refuses new work. |
+
+The rules:
+
+- When the body ends, the scope unwinds its stack in reverse order, as a `Scope` does. A `scoped` program is therefore async: run it with `runAsync` or `runAsyncWith`.
+- If a task fails, the scope aborts. The body stops at its next await, its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).
+- A cancel of the run is a hard stop. All tasks see the abort at the same time. Then the scope unwinds, and the run rejects with `CancelledError`.
+- A task that ends with `CancelledError` is not a failure of the scope. A task that is stopped does not return a value: its `result` rejects with `CancelledError`.
+- Effects of the body that the table does not handle stay in the type of the result, for outer handlers.
+
+**The limit:** a spawned program runs on its own `runAsyncWith`. It cannot get to handlers that the parent attached with `.handle()`. It gets only the handler table of `scoped` (and the handlers that it attached itself, which come first). Thus each effect of a spawned program must be in the table. If it is not, the call of `scoped` does not compile ("Expected 4 arguments", with a note about `missing_handlers_for_spawned_effects`).
+
+See `examples/pipeline.ts` for a complete graceful shutdown.
 
 ### Channel
 

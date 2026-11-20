@@ -47,7 +47,9 @@ describe("scoped: the resource stack", () => {
       });
     const produce = (queue: Channel<number>) =>
       program(function* () {
-        while (yield* awaitP((signal) => queue.send(produced, signal))) produced++;
+        // Count inside the thunk: if the abort wins the race in the same tick
+        // as an accepted send, code after the yield* does not run.
+        while (true) yield* awaitP((signal) => queue.send(produced, signal).then((ok) => ok && void produced++));
       });
     const prog = scoped("pipeline", {}, function* () {
       const queue = new Channel<number>(5);
