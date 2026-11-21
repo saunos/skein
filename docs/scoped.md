@@ -45,17 +45,19 @@ All five helpers are exported from `@saunos/effects/effects`:
 
 | Helper | Yields | Resumes with | Behavior |
 | --- | --- | --- | --- |
-| `spawn(name, prog)` | `SpawnEffect<E, R>` | `Task<R>` | Starts `prog` (must take 0 args—use `.with(...)` if needed) concurrently in the enclosing scope. Throws at the `yield*` if the scope is closing or cancelled. |
+| `spawn(prog)` / `spawn(name, prog)` | `SpawnEffect<E, R>` | `Task<R>` | Starts `prog` (must take 0 args—use `.with(...)` if needed) concurrently in the enclosing scope. `name` defaults to `"anonymous"`. Throws at the `yield*` if the scope is closing or cancelled. |
 | `join(task)` | `AwaitEffect<R>` | `R` | Shorthand for `promise(() => task.result)`. Waits for `task` and returns its value or throws its error at the `yield*` site. |
 | `use(resource)` | `UseEffect<T>` | `T` | Pushes a `Disposable` / `AsyncDisposable` (or `null`/`undefined`) onto the scope stack and returns it. |
 | `defer(fn)` | `DeferEffect` | `void` | Pushes a sync or async cleanup callback onto the scope stack. |
 | `child<E>(name)` | `ChildEffect<E>` | `ScopeHandle<E>` | Creates a nested scope handle for non-effect imperative code (callbacks, event handlers, HTTP request handlers). |
 
+`scoped(body)` also accepts an omitted name—when omitted, it uses `body.name` if the generator is named, or `"anonymous"` otherwise.
+
 ## Effect Bubbling & Handler Inheritance
 
 ### Automatic Effect Bubbling
 
-The type of `scoped(name, body)` computes `ScopedEffects<E>`:
+The type of `scoped(name, body)` (or `scoped(body)`) computes `ScopedEffects<E>`:
 
 - Every effect yielded by `body`, **plus**
 - Every effect yielded by any `Program` passed to `spawn(...)`, **plus**
@@ -79,9 +81,9 @@ Both the scope body and every spawned task (including tasks spawned through `chi
 `scoped` supports generator parameters just like `program`:
 
 ```ts
-const fetchBoth = scoped("fetchBoth", function* (a: string, b: string) {
-  const t1 = yield* spawn("a", fetchOne.with(a));
-  const t2 = yield* spawn("b", fetchOne.with(b));
+const fetchBoth = scoped(function* (a: string, b: string) {
+  const t1 = yield* spawn(fetchOne.with(a));
+  const t2 = yield* spawn(fetchOne.with(b));
   return [yield* join(t1), yield* join(t2)] as const;
 });
 
@@ -140,7 +142,7 @@ const server = scoped("server", function* () {
 
 - `name: string`
 - `signal: AbortSignal`
-- `spawn(name, program)` — spawns a program whose effects are within `E | AwaitEffect | ScopeEffectOf<E>`, inheriting the enclosing handlers of `scoped`.
+- `spawn(program)` / `spawn(name, program)` — spawns a program whose effects are within `E | AwaitEffect | ScopeEffectOf<E>`, inheriting the enclosing handlers of `scoped`.
 - `cancel(reason?)` — cancels the child scope without disposing it directly.
 
 The parent `scoped` owns disposal of the child scope. Once the parent `scoped` finishes or begins closing, `handle.spawn(...)` throws.

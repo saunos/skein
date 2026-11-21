@@ -721,9 +721,88 @@ describe("scoped: handlers via .handle()", () => {
       });
       // @ts-expect-error — sneaky spawns a program needing Log, which is not in child<never>.
       h.spawn("sneaky", sneaky);
+      // @ts-expect-error — unnamed ScopeHandle.spawn also rejects unhandled effects.
+      h.spawn(sneaky);
     });
 
-    void [sOk, left, use_, ok];
+    // Unnamed scoped() and spawn() preserve effect bubbling and argument types.
+    const unnamed = scoped(function* (n: number) {
+      const t = yield* spawn(logs);
+      yield* join(t);
+      return n * 2;
+    });
+    // @ts-expect-error — Log from unnamed spawn() is still unhandled.
+    () => unnamed.runAsync(1);
+    const unnamedOk: () => Promise<number> = () =>
+      unnamed.handle(Log, () => resume()).runAsync(21);
+
+    void [sOk, left, use_, ok, unnamedOk];
+  });
+});
+
+describe("scoped and spawn without name", () => {
+  test("scoped(body) and spawn(program) work with arguments, handlers, and default names", async () => {
+    const logs: string[] = [];
+    const worker = program(function* (label: string) {
+      yield* Log(`worker:${label}`);
+      return label.length;
+    });
+
+    const prog = scoped(function* (prefix: string) {
+      const task = yield* spawn(worker.with(prefix));
+      expect(task.name).toBe("anonymous");
+      const len = yield* join(task);
+      yield* Log(`len:${len}`);
+      return len;
+    });
+
+    const result = await prog
+      .handle(Log, (msg) => {
+        logs.push(msg);
+        return resume();
+      })
+      .runAsync("hello");
+
+    expect(result).toBe(5);
+    expect(logs).toEqual(["worker:hello", "len:5"]);
+  });
+
+  test("scoped(namedGenerator) uses the generator function name in diagnostics", async () => {
+    const prog = scoped(function* myPipeline() {
+      yield* defer(() => {
+        throw new Error("cleanup");
+      });
+      throw new Error("body");
+    });
+
+    const err = await prog.runAsync().catch((e) => e);
+    expect(err).toBeInstanceOf(SuppressedError);
+    expect(err.message).toContain('scope "myPipeline"');
+  });
+
+  test("ScopeHandle.spawn(program) spawns without a name", async () => {
+    const logs: string[] = [];
+    const prog = scoped(function* () {
+      const handle = yield* child<ReturnType<typeof Log>>("requests");
+      const task = handle.spawn(
+        program(function* () {
+          yield* Log("from child");
+          return 99;
+        }),
+      );
+      expect(task.name).toBe("anonymous");
+      return yield* join(task);
+    });
+
+    const result = await prog
+      .handle(Log, (msg) => {
+        logs.push(msg);
+        return resume();
+      })
+      .runAsync();
+
+    expect(result).toBe(99);
+    expect(logs).toEqual(["from child"]);
   });
 });
 

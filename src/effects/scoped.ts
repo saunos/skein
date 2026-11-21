@@ -109,6 +109,8 @@ export type ScopeEffectOf<E extends AnyEffect = never> =
 /** Any scope effect. */
 export type ScopeEffect = ScopeEffectOf<any>;
 
+const ANONYMOUS = "anonymous";
+
 /**
  * A nested scope, for code that is not an effect (a request handler, a
  * timer callback). It can spawn programs and cancel, but it cannot dispose:
@@ -118,6 +120,10 @@ export interface ScopeHandle<E extends AnyEffect> {
   readonly name: string;
   readonly signal: AbortSignal;
   /** Start `program` as a task of this scope. It uses the enclosing handlers of `scoped`. */
+  spawn<R>(
+    program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>,
+  ): Task<R>;
+  /** Start `program` as a named task of this scope. It uses the enclosing handlers of `scoped`. */
   spawn<R>(
     name: string,
     program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>,
@@ -145,9 +151,21 @@ const ChildDef = effect("eff/scope/child")<string, ScopeHandle<AnyEffect>>();
  * Throws at the `yield*` if the scope is closing or cancelled.
  */
 export function spawn<E extends AnyEffect, R>(
+  program: Program<E, R, []>,
+): SpawnEffect<E, R>;
+export function spawn<E extends AnyEffect, R>(
   name: string,
   program: Program<E, R, []>,
+): SpawnEffect<E, R>;
+export function spawn<E extends AnyEffect, R>(
+  nameOrProgram: string | Program<E, R, []>,
+  maybeProgram?: Program<E, R, []>,
 ): SpawnEffect<E, R> {
+  const name = typeof nameOrProgram === "string" ? nameOrProgram : ANONYMOUS;
+  const program =
+    typeof nameOrProgram === "string"
+      ? (maybeProgram as Program<E, R, []>)
+      : nameOrProgram;
   return SpawnDef({ name, program } as SpawnRequest<
     AnyEffect,
     unknown
@@ -232,9 +250,22 @@ const SHIELDED: AbortSignal = new AbortController().signal;
  * The result is an async program: run it with `runAsync` / `runAsyncWith`.
  */
 export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
+  body: (...args: Args) => Generator<E, R, unknown>,
+): Program<ScopedEffects<E>, R, Args>;
+export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
   name: string,
   body: (...args: Args) => Generator<E, R, unknown>,
+): Program<ScopedEffects<E>, R, Args>;
+export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
+  nameOrBody: string | ((...args: Args) => Generator<E, R, unknown>),
+  maybeBody?: (...args: Args) => Generator<E, R, unknown>,
 ): Program<ScopedEffects<E>, R, Args> {
+  const body =
+    typeof nameOrBody === "string"
+      ? (maybeBody as (...args: Args) => Generator<E, R, unknown>)
+      : nameOrBody;
+  const name =
+    typeof nameOrBody === "string" ? nameOrBody : body.name || ANONYMOUS;
   return new Program(function* (...args: Args) {
     // Capture all enclosing `.handle()` / `.handleAll()` handlers (innermost
     // wins), excluding `Await` and outer `eff/scope/*` handlers so nested
@@ -438,11 +469,28 @@ function runTask<R>(
 
 /** The `ScopeHandle` for a child scope: spawn and cancel, no dispose. */
 function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
+  function spawnInChild<R>(program: Program<AnyEffect, R, []>): Task<R>;
+  function spawnInChild<R>(
+    name: string,
+    program: Program<AnyEffect, R, []>,
+  ): Task<R>;
+  function spawnInChild<R>(
+    nameOrProgram: string | Program<AnyEffect, R, []>,
+    maybeProgram?: Program<AnyEffect, R, []>,
+  ): Task<R> {
+    const name = typeof nameOrProgram === "string" ? nameOrProgram : ANONYMOUS;
+    const program =
+      typeof nameOrProgram === "string"
+        ? (maybeProgram as Program<AnyEffect, R, []>)
+        : nameOrProgram;
+    return scope.spawn(name, (task) =>
+      runTask(program, scope, env, task.signal),
+    );
+  }
   return {
     name: scope.name,
     signal: scope.signal,
-    spawn: (name, program) =>
-      scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
+    spawn: spawnInChild,
     cancel: (reason) => scope.cancel(reason),
   };
 }

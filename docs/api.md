@@ -50,8 +50,8 @@ Exported as `type Program` from `@saunos/effects/effects` (construct via `progra
 
 | Function | Signature | Description |
 | --- | --- | --- |
-| `scoped` | `scoped<E, R, Args>(name: string, body: (...args: Args) => Generator<E, R, unknown>): Program<ScopedEffects<E>, R, Args>` | Runs `body` inside a fresh `Scope(name)`, interpreting scope effects and sharing enclosing handlers with spawned tasks. |
-| `spawn` | `spawn<E, R>(name: string, program: Program<E, R, []>): SpawnEffect<E, R>` | Starts `program` concurrently in the enclosing scope; resumes with `Task<R>`. |
+| `scoped` | `scoped<E, R, Args>(body)` / `scoped<E, R, Args>(name: string, body)` → `Program<ScopedEffects<E>, R, Args>` | Runs `body` inside a fresh `Scope`, interpreting scope effects and sharing enclosing handlers with spawned tasks. When `name` is omitted, defaults to `body.name \|\| "anonymous"`. |
+| `spawn` | `spawn<E, R>(program: Program<E, R, []>)` / `spawn<E, R>(name: string, program: Program<E, R, []>)` → `SpawnEffect<E, R>` | Starts `program` concurrently in the enclosing scope; resumes with `Task<R>`. When `name` is omitted, defaults to `"anonymous"`. |
 | `join` | `join<R>(task: Task<R>): AwaitEffect<R>` | Waits for `task.result`; resumes with `R` or throws the task's error. |
 | `use` | `use<T extends AsyncDisposable \| Disposable \| null \| undefined>(resource: T): UseEffect<T>` | Pushes `resource` onto the scope's LIFO disposal stack; resumes with `resource`. |
 | `defer` | `defer(onDispose: () => PromiseLike<void> \| void): DeferEffect` | Pushes a cleanup callback onto the scope's LIFO disposal stack; resumes with `void`. |
@@ -67,7 +67,7 @@ Exported as `type Program` from `@saunos/effects/effects` (construct via `progra
 - `ChildEffect<E>` — `Effect<"eff/scope/child", string, ScopeHandle<E>>`
 - `ScopeEffectOf<E>` — union of scope effects bounded to `E`
 - `ScopeEffect` — `ScopeEffectOf<any>`
-- `ScopeHandle<E>` — `{ readonly name: string; readonly signal: AbortSignal; spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; cancel(reason?: unknown): void }`
+- `ScopeHandle<E>` — `{ readonly name: string; readonly signal: AbortSignal; spawn<R>(program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; cancel(reason?: unknown): void }`
 
 ---
 
