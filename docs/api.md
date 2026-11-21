@@ -1,0 +1,141 @@
+# API Reference
+
+## `@saunos/effects/effects`
+
+Public exports from [`src/effects/index.ts`](../src/effects/index.ts).
+
+### Declaring & Running Programs
+
+#### `effect<const Tag extends string>(tag: Tag)`
+
+Returns a generic factory `<Payload = void, Resume = void>() => EffectDef<Tag, Payload, Resume>`.
+
+- Call the returned constructor to create an iterable `Effect<Tag, Payload, Resume>` for `yield*`.
+- When `Payload` is `void`, the constructor takes zero arguments.
+- `.tag` holds the literal `Tag`.
+
+#### `program<E extends AnyEffect, R, Args extends unknown[]>(body)`
+
+Wraps a generator function `(...args: Args) => Generator<E, R, unknown>` in an immutable `Program<E, R, Args>`. Effects `E`, return type `R`, and parameter tuple `Args` are all inferred.
+
+#### `resume()` / `resume<T>(value: T)`
+
+Returns `Resume<void>` or `Resume<T>`. Tells the driver to resume the suspended generator with `value`.
+
+#### `cancel<C>(value: C)`
+
+Returns `Cancel<C>`. Tells the driver to unwind the generator (running `finally` blocks) and return `value` as the frame's result, widening the program's return type to `R | C`.
+
+#### `promise<T>(start: (signal: AbortSignal) => PromiseLike<T>): AwaitEffect<T>`
+
+Yields an `AwaitEffect<T>` (`tag: "eff/Await"`). Invoked lazily by `runAsync()` / `runAsyncWith()` with the run's `AbortSignal` (or a non-aborting signal during shielded cleanup).
+
+### `Program<E, R, Args>`
+
+Exported as `type Program` from `@saunos/effects/effects` (construct via `program(...)` or `scoped(...)`). Every builder method returns a new immutable `Program`.
+
+| Method | Signature / Behavior |
+| --- | --- |
+| `.handle(def, handler)` | Attaches a synchronous handler `(payload) => Control<Resume, C>` for `def.tag`. Removes `def.tag` from `E` and widens `R` to `R \| C`. |
+| `.handleAsync(def, handler)` | Attaches an async handler `(payload, signal) => PromiseLike<Control<Resume, C>>`. Removes `def.tag` from `E`, adds `AwaitEffect`, and widens `R` to `R \| C`. |
+| `.handleAll(handlers)` | Attaches a record of synchronous handlers keyed by tag. Only non-`undefined` entries remove their tags from `E`. |
+| `.handleAllAsync(handlers)` | Attaches a record of async handlers keyed by tag. Adds `AwaitEffect` if at least one handler is defined. |
+| `.with(...args)` | Binds `Args`, returning `Program<E, R, []>` (required before nesting with `yield*` or passing to `spawn` when arguments are non-optional). |
+| `.run(...args)` | Requires `E = never`. Executes synchronously and returns `R`. Throws `UnhandledEffectError` if an effect escapes at runtime. |
+| `.runAsync(...args)` | Requires `E ⊆ AwaitEffect`. Executes asynchronously and returns `Promise<R>`. Equivalent to `runAsyncWith({}, ...args)`. |
+| `.runAsyncWith(options, ...args)` | Requires `E ⊆ AwaitEffect`. Options: `{ readonly signal?: AbortSignal }`. Races awaits against `signal`, shields `finally` cleanup, and rejects with `CancelledError` (or `SuppressedError` if cleanup also throws). |
+| `[Symbol.iterator]()` | Available when `[] extends Args`. Allows nesting via `yield* subProgram`. |
+
+### Scope Effects
+
+| Function | Signature | Description |
+| --- | --- | --- |
+| `scoped` | `scoped<E, R, Args>(name: string, body: (...args: Args) => Generator<E, R, unknown>): Program<ScopedEffects<E>, R, Args>` | Runs `body` inside a fresh `Scope(name)`, interpreting scope effects and sharing enclosing handlers with spawned tasks. |
+| `spawn` | `spawn<E, R>(name: string, program: Program<E, R, []>): SpawnEffect<E, R>` | Starts `program` concurrently in the enclosing scope; resumes with `Task<R>`. |
+| `join` | `join<R>(task: Task<R>): AwaitEffect<R>` | Waits for `task.result`; resumes with `R` or throws the task's error. |
+| `use` | `use<T extends AsyncDisposable \| Disposable \| null \| undefined>(resource: T): UseEffect<T>` | Pushes `resource` onto the scope's LIFO disposal stack; resumes with `resource`. |
+| `defer` | `defer(onDispose: () => PromiseLike<void> \| void): DeferEffect` | Pushes a cleanup callback onto the scope's LIFO disposal stack; resumes with `void`. |
+| `child` | `child<E extends AnyEffect = never>(name: string): ChildEffect<E>` | Creates a nested child scope for imperative code; resumes with `ScopeHandle<E>`. |
+
+### Exported Types (`@saunos/effects/effects`)
+
+- `Program<E, R, Args>`
+- `SpawnRequest<E, R>` — `{ readonly name: string; readonly program: Program<E, R, []> }`
+- `SpawnEffect<E, R>` — `Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>>`
+- `UseEffect<T>` — `Effect<"eff/scope/use", T, T>`
+- `DeferEffect` — `Effect<"eff/scope/defer", () => PromiseLike<void> | void, void>`
+- `ChildEffect<E>` — `Effect<"eff/scope/child", string, ScopeHandle<E>>`
+- `ScopeEffectOf<E>` — union of scope effects bounded to `E`
+- `ScopeEffect` — `ScopeEffectOf<any>`
+- `ScopeHandle<E>` — `{ readonly name: string; readonly signal: AbortSignal; spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; cancel(reason?: unknown): void }`
+
+---
+
+## `@saunos/effects/concurrency`
+
+Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
+
+### `Scope` (`implements AsyncDisposable`)
+
+`new Scope(name: string, parent?: Scope)`
+
+| Member | Type / Signature | Description |
+| --- | --- | --- |
+| `name` | `readonly string` | Diagnostic scope name. |
+| `signal` | `readonly AbortSignal` | Aborts on `cancel()`, task failure, parent abort, or end of unwind. |
+| `closing` | `get closing(): boolean` | `true` once disposal begins; prevents new registrations. |
+| `spawn(name, body)` | `<T>(name: string, body: (task: TaskHandle) => Promise<T>) => Task<T>` | Starts `body` synchronously and pushes the task onto the stack. Throws if closing or cancelled. |
+| `use(resource)` | `<T extends AsyncDisposable \| Disposable \| null \| undefined>(resource: T) => T` | Pushes a disposable onto the stack and returns it. |
+| `adopt(value, onDispose)` | `<T>(value: T, onDispose: (value: T) => PromiseLike<void> \| void) => T` | Registers a value with a custom cleanup function and returns it. |
+| `defer(onDispose)` | `(onDispose: () => PromiseLike<void> \| void) => void` | Registers a cleanup function on the stack. |
+| `child(name)` | `(name: string) => Scope` | Creates a linked child scope and pushes it onto the stack. |
+| `cancel(reason?)` | `(reason?: unknown) => void` | Aborts `this.signal` (and all tasks/child scopes). |
+| `[Symbol.asyncDispose]()` | `() => Promise<void>` | Unwinds the stack in LIFO order, then rethrows the first task failure (or `SuppressedError` if cleanup also failed). |
+
+### `Task<T>` (`implements TaskHandle, AsyncDisposable`) & `TaskHandle`
+
+`TaskHandle` exposes `{ readonly name: string; readonly signal: AbortSignal; cancel(reason?: unknown): void }`.
+
+`Task<T>` adds:
+
+- `readonly result: Promise<T>` — settles with the task body's return value or error.
+- `readonly settled: Promise<void>` — always resolves once the task ends (never rejects).
+- `[Symbol.asyncDispose](): Promise<void>` — cancels the task and awaits `settled`.
+
+### `Channel<T>` (`implements Disposable, AsyncIterable<T>`) & `CLOSED`
+
+`new Channel<T>(capacity: number)` (throws `RangeError` if `capacity < 1`).
+
+| Member | Type / Signature | Description |
+| --- | --- | --- |
+| `CLOSED` | `unique symbol` | Sentinel returned by `take()` when closed and drained, or aborted. |
+| `capacity` | `readonly number` | Maximum buffered items. |
+| `size` | `get size(): number` | Current number of buffered items. |
+| `closed` | `get closed(): boolean` | Whether `close()` has been called. |
+| `trySend(value)` | `(value: T) => boolean` | Non-blocking send; returns `false` if full or closed. |
+| `send(value, signal?)` | `(value: T, signal?: AbortSignal) => Promise<boolean>` | Waits for space; returns `false` if closed or `signal` aborts. |
+| `take(signal?)` | `(signal?: AbortSignal) => Promise<T \| typeof CLOSED>` | Waits for an item; returns `CLOSED` if closed+drained or aborted. |
+| `stream(signal?)` | `(signal?: AbortSignal) => AsyncGenerator<T, void, undefined>` | Async generator yielding items until closed+drained or aborted. |
+| `[Symbol.asyncIterator]()` | `() => AsyncIterator<T>` | Alias for `stream()`. |
+| `close()` | `() => void` | Idempotent. Wakes blocked senders (`false`) and empty-buffer takers (`CLOSED`); buffered items remain readable. |
+| `[Symbol.dispose]()` | `() => void` | Calls `close()`. |
+
+### Helpers & Errors
+
+| Export | Signature | Description |
+| --- | --- | --- |
+| `sleep` | `sleep(ms: number, signal?: AbortSignal): Promise<boolean>` | Resolves `true` after `ms`, or `false` immediately on abort. Never rejects. |
+| `onAbort` | `onAbort(signal: AbortSignal \| undefined, fn: () => void): Disposable` | Adds a `{ once: true }` abort listener; disposing removes it. |
+| `hold` | `hold<K, V>(map: Map<K, V>, key: K, value: V): Disposable` | Sets `map.set(key, value)` and deletes `key` on dispose if unchanged. |
+| `CancelledError` | `class CancelledError extends Error` (`readonly reason?: unknown`, `name = "CancelledError"`) | Error thrown when a run stops due to `AbortSignal` cancellation. Note: `src/concurrency/index.ts` currently exports `type CancelledError`; the runtime class is defined in [`src/concurrency/scope.ts`](../src/concurrency/scope.ts). |
+
+---
+
+## Internal / Module-Level Exports
+
+Additional utilities defined in [`src/effects/effect.ts`](../src/effects/effect.ts) (not re-exported from `src/effects/index.ts`):
+
+- `Await: { readonly tag: "eff/Await" }` — effect tag token for intercepting all awaits via `.handle(Await, ...)`.
+- `currentSignal(): AwaitEffect<AbortSignal>` — reads the active run's `AbortSignal`.
+- `UnhandledEffectError` — `Error` subclass with `readonly effect: AnyEffect`, thrown when an unhandled effect escapes `.run()` or `.runAsync*()`.
+- Type utilities: `Effect`, `AnyEffect`, `EffectDef`, `PayloadOf`, `ResumeOf`, `Resume`, `Cancel`, `Control`, `AwaitEffect`, `AwaitThunk`, `Handler`, `AsyncHandler`, `Handlers`, `AsyncHandlers`, `CancelOfHandler`, `RunOptions`.

@@ -12,7 +12,7 @@
  */
 import { CLOSED, Channel, sleep } from "@saunos/effects/concurrency";
 import {
-  awaitP,
+  promise,
   defer,
   effect,
   program,
@@ -41,7 +41,7 @@ const produce = (queue: Channel<number>) =>
   program(function* () {
     try {
       while (true) {
-        yield* awaitP((signal) =>
+        yield* promise((signal) =>
           queue.send(stats.sent, signal).then((ok) => ok && void stats.sent++),
         );
       }
@@ -56,9 +56,9 @@ const consume = (queue: Channel<number>) =>
   program(function* () {
     const seen: number[] = [];
     while (true) {
-      const value = yield* awaitP((signal) => queue.take(signal));
+      const value = yield* promise((signal) => queue.take(signal));
       if (value === CLOSED) break;
-      yield* awaitP(() => sleep(1)); // slow work: the queue fills up
+      yield* promise(() => sleep(1)); // slow work: the queue fills up
       seen.push(value);
     }
     yield* Log(`consumer: drained, ${seen.length} values`);
@@ -72,7 +72,7 @@ const pipeline = scoped("pipeline", function* () {
   yield* use(queue); //                    2. close the queue
   yield* spawn("producer", produce(queue)); // 1. stop the producer
 
-  yield* awaitP((signal) => sleep(50, signal));
+  yield* promise((signal) => sleep(50, signal));
   yield* Log("body: done, the scope now shuts down");
   // The tasks still run here. The scope stops them after the body returns.
   return consumer;

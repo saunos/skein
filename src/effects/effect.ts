@@ -117,7 +117,7 @@ type CancelOf<Ctl> = Ctl extends Cancel<infer C> ? C : never;
  * starts only if the interpreter calls it — `runAsync()` does, a mock doesn't.
  *
  * The thunk gets the `AbortSignal` of the run (see `runAsyncWith`), so the
- * work can stop when the run is cancelled: `awaitP((signal) => fetch(url, { signal }))`.
+ * work can stop when the run is cancelled: `promise((signal) => fetch(url, { signal }))`.
  * While the program unwinds after a cancel, the signal never aborts, so
  * cleanup work runs to the end. A thunk with no parameter is also accepted.
  *
@@ -138,12 +138,12 @@ const AwaitDef = effect("eff/Await")<AwaitThunk, unknown>();
 export const Await: { readonly tag: "eff/Await" } = AwaitDef;
 
 /**
- * Perform an Await: `const res = yield* awaitP(() => fetch(url))`.
+ * Perform an Await: `const res = yield* promise(() => fetch(url))`.
  *
  * Generic per call (unlike `effect(...)` defs) so each await resumes with its
  * own promise's type.
  */
-export function awaitP<T>(start: AwaitThunk<T>): AwaitEffect<T> {
+export function promise<T>(start: AwaitThunk<T>): AwaitEffect<T> {
   return AwaitDef(start) as AwaitEffect<T>;
 }
 
@@ -153,7 +153,7 @@ export function awaitP<T>(start: AwaitThunk<T>): AwaitEffect<T> {
  * options, and while the program unwinds, the signal never aborts.
  */
 export function currentSignal(): AwaitEffect<AbortSignal> {
-  return awaitP((signal) => Promise.resolve(signal));
+  return promise((signal) => Promise.resolve(signal));
 }
 
 /**
@@ -470,7 +470,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   }
 
   /**
-   * Run to completion, interpreting Await effects (from `awaitP` or from
+   * Run to completion, interpreting Await effects (from `promise` or from
    * async handlers) by actually awaiting them. Every other effect must be
    * handled. A rejected promise is thrown into the program at its `yield*`.
    * Same as `runAsyncWith({}, ...args)`.
@@ -667,7 +667,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       if (entry.async) {
         // Yield as a lazy Await thunk so the driver passes its AbortSignal and
         // skips invoking the handler if the signal has already aborted.
-        ctl = (yield awaitP((signal) =>
+        ctl = (yield promise((signal) =>
           entry.fn(eff.payload, signal),
         )) as Control<unknown, unknown>;
       } else {
@@ -745,7 +745,7 @@ export class UnhandledEffectError extends Error {
   constructor(readonly effect: AnyEffect) {
     super(
       effect.tag === Await.tag
-        ? "Unhandled effect: eff/Await (async handler or awaitP); use runAsync()"
+        ? "Unhandled effect: eff/Await (async handler or promise); use runAsync()"
         : `Unhandled effect: ${effect.tag}`,
     );
   }

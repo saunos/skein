@@ -12,7 +12,7 @@
  *     yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
  *     yield* use(queue);                    // 2. close the queue
  *     yield* spawn("producer", produce.with(queue)); // 1. stop the producer
- *     yield* awaitP((signal) => sleep(1000, signal));
+ *     yield* promise((signal) => sleep(1000, signal));
  *   });
  *   await pipeline.handle(Log, (m) => (console.log(m), resume())).runAsyncWith({ signal });
  *
@@ -38,7 +38,7 @@ import {
   Await,
   CancelToFrame,
   Program,
-  awaitP,
+  promise,
   cancel,
   cancelToFrame,
   captureHandlers,
@@ -125,7 +125,7 @@ export interface ScopeHandle<E extends AnyEffect> {
   cancel(reason?: unknown): void;
 }
 
-// Each helper is generic per call (as `awaitP` is), so each effect resumes
+// Each helper is generic per call (as `promise` is), so each effect resumes
 // with its own type. The `effect(...)` defs below are the untyped makers.
 const SpawnDef = effect("eff/scope/spawn")<
   SpawnRequest<AnyEffect, unknown>,
@@ -156,7 +156,7 @@ export function spawn<E extends AnyEffect, R>(
 
 /** Wait for a task, and get its result. Rejects as the task does. */
 export function join<R>(task: Task<R>): AwaitEffect<R> {
-  return awaitP(() => task.result);
+  return promise(() => task.result);
 }
 
 /** Put `resource` on the stack of the scope, and get it back. The scope disposes it when it unwinds. */
@@ -377,9 +377,9 @@ function* disposeShielded(scope: Scope) {
   );
   let outcome: Awaited<typeof disposing> | undefined;
   try {
-    outcome = yield* awaitP(() => disposing);
+    outcome = yield* promise(() => disposing);
   } finally {
-    if (!outcome) outcome = yield* awaitP(() => disposing);
+    if (!outcome) outcome = yield* promise(() => disposing);
   }
   return outcome;
 }

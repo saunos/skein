@@ -982,7 +982,7 @@
           "    return data;",
           "  } finally {",
           "    // Shielded: gets NEVER_ABORTED signal!",
-          "    yield* awaitP((sig) => flushLogs(sig));",
+          "    yield* promise((sig) => flushLogs(sig));",
           "  }",
           "});",
           "",
@@ -1728,7 +1728,7 @@
                 flow: {
                   direction: "up",
                   kind: "effect",
-                  text: 'yield* Fetch("/api/data") → wrapped as awaitP((sig) => fn(url, sig))',
+                  text: 'yield* Fetch("/api/data") → wrapped as promise((sig) => fn(url, sig))',
                 },
                 frames: [
                   {
@@ -1798,7 +1798,7 @@
               },
               {
                 title:
-                  "Shielded cleanup: `finally`'s `awaitP` gets `NEVER_ABORTED`!",
+                  "Shielded cleanup: `finally`'s `promise` gets `NEVER_ABORTED`!",
                 tag: "SHIELDED",
                 kind: "shield",
                 explanation:
@@ -1885,7 +1885,7 @@
           "  yield* defer(() => consumer.settled); // 3. drain queue",
           "  yield* use(queue);                    // 2. close queue",
           '  yield* spawn("producer", produce(queue)); // 1. stop producer',
-          "  yield* awaitP((sig) => sleep(50, sig));",
+          "  yield* promise((sig) => sleep(50, sig));",
           "}); // ← LIFO unwind starts here!",
         ];
         const BROKEN_CODE = [
@@ -1894,7 +1894,7 @@
           '  yield* spawn("producer", produce(queue)); // 3. stopped LAST!',
           "  yield* use(queue);                        // 2. closed 2nd",
           '  yield* spawn("consumer", consume(queue)); // 1. killed FIRST!',
-          "  yield* awaitP((sig) => sleep(50, sig));",
+          "  yield* promise((sig) => sleep(50, sig));",
           "}); // ← LIFO unwind kills consumer while buffer still has items!",
         ];
         const PIPELINE_SCENARIOS = [
@@ -2335,9 +2335,9 @@
           '  yield* spawn("worker-b", failAfter20ms);',
           "  yield* defer(() => releasePool());",
           "  try {",
-          "    yield* awaitP((sig) => sleep(500, sig));",
+          "    yield* promise((sig) => sleep(500, sig));",
           "  } finally {",
-          "    yield* awaitP((sig) => flushMetrics(sig)); // shielded!",
+          "    yield* promise((sig) => flushMetrics(sig)); // shielded!",
           "  }",
           "}).handle(Log, logHandler);",
         ];
@@ -2350,7 +2350,7 @@
           "    } catch (e) { /* SKIPPED on cancelToFrame */ }",
           '    finally { yield* Log("apiWorker finally"); }',
           "  }));",
-          "  yield* awaitP((sig) => sleep(500, sig));",
+          "  yield* promise((sig) => sleep(500, sig));",
           "});",
           "",
           "program(function* () { return yield* request; })",
@@ -2477,7 +2477,7 @@
                     name: "body interruptSignal",
                     indent: 1,
                     state: "active",
-                    detail: "racing body awaitP(500ms)",
+                    detail: "racing body promise(500ms)",
                   },
                 ],
                 frames: [
@@ -2602,7 +2602,7 @@
                     detail: "aborted",
                   },
                   {
-                    name: "body finally awaitP",
+                    name: "body finally promise",
                     indent: 2,
                     state: "shielded",
                     detail: "SHIELDED (never aborts)",

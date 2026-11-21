@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { CancelledError } from "../src/concurrency/scope.ts";
 import {
   Await,
-  awaitP,
+  promise,
   cancel,
   currentSignal,
   effect,
@@ -119,9 +119,9 @@ test("passing an async handler to sync handle() is a type error (and throws Type
   expect(() => (prog as any).run()).toThrow(TypeError);
 });
 
-test("awaitP: programs await promises as an effect", async () => {
+test("promise: programs await promises as an effect", async () => {
   const prog = program(function* () {
-    const a = yield* awaitP(() => Promise.resolve(20));
+    const a = yield* promise(() => Promise.resolve(20));
     const b = yield* Ask("b?");
     return a + b;
   });
@@ -129,10 +129,10 @@ test("awaitP: programs await promises as an effect", async () => {
   expect(result).toBe(42);
 });
 
-test("awaitP: rejection is thrown at the yield* site", async () => {
+test("promise: rejection is thrown at the yield* site", async () => {
   const prog = program(function* () {
     try {
-      return yield* awaitP(() => Promise.reject(new Error("net down")));
+      return yield* promise(() => Promise.reject(new Error("net down")));
     } catch (e) {
       return (e as Error).message;
     }
@@ -143,7 +143,7 @@ test("awaitP: rejection is thrown at the yield* site", async () => {
 test("Await mock resumes without starting the work", () => {
   let started = false;
   const prog = program(function* () {
-    return yield* awaitP(() => {
+    return yield* promise(() => {
       started = true;
       return Promise.resolve("real");
     });
@@ -156,7 +156,7 @@ test("named effect intercepts one operation; other awaits still run", async () =
   const Fetch = effect("Fetch")<string, Response>();
   const prog = program(function* () {
     const res = yield* Fetch("https://api.example/users");
-    return yield* awaitP(() => res.json() as Promise<string[]>);
+    return yield* promise(() => res.json() as Promise<string[]>);
   });
   const seen: string[] = [];
   const result = await prog
@@ -286,7 +286,7 @@ test("program arguments: handlers attached once, args given at run", () => {
 
 test("program arguments: runAsync takes args too", async () => {
   const prog = program(function* (url: string) {
-    return yield* awaitP(() => Promise.resolve(url.toUpperCase()));
+    return yield* promise(() => Promise.resolve(url.toUpperCase()));
   });
   expect(await prog.runAsync("x")).toBe("X");
 });
@@ -357,7 +357,7 @@ test("a finally block can await after a cancel (runAsync)", async () => {
     try {
       yield* Fail("stop");
     } finally {
-      const v = yield* awaitP(() => Bun.sleep(1).then(() => "awaited"));
+      const v = yield* promise(() => Bun.sleep(1).then(() => "awaited"));
       order.push(v);
     }
   });
@@ -403,7 +403,7 @@ describe("cancelling a run with an AbortSignal", () => {
     let thunkSignal: AbortSignal | undefined;
     const prog = program(function* () {
       try {
-        yield* awaitP((signal) => ((thunkSignal = signal), Bun.sleep(10_000)));
+        yield* promise((signal) => ((thunkSignal = signal), Bun.sleep(10_000)));
         order.push("unreachable");
       } finally {
         order.push("finally");
@@ -425,7 +425,7 @@ describe("cancelling a run with an AbortSignal", () => {
     let started = false;
     const prog = program(function* () {
       started = true;
-      return yield* awaitP(() => Promise.resolve(1));
+      return yield* promise(() => Promise.resolve(1));
     });
     const error = await prog
       .runAsyncWith({ signal: AbortSignal.abort("early") })
@@ -440,10 +440,10 @@ describe("cancelling a run with an AbortSignal", () => {
     let cleanupSignal: AbortSignal | undefined;
     const prog = program(function* () {
       try {
-        yield* awaitP(forever);
+        yield* promise(forever);
       } finally {
         cleanupSignal = yield* currentSignal();
-        yield* awaitP((signal) => sleepUnlessAborted(10, signal));
+        yield* promise((signal) => sleepUnlessAborted(10, signal));
         order.push("cleanup done");
       }
     });
@@ -459,9 +459,9 @@ describe("cancelling a run with an AbortSignal", () => {
   test("a cleanup that throws after an abort gives a SuppressedError", async () => {
     const prog = program(function* () {
       try {
-        yield* awaitP(forever);
+        yield* promise(forever);
       } finally {
-        yield* awaitP(() => Bun.sleep(1));
+        yield* promise(() => Bun.sleep(1));
         throw new Error("cleanup failed");
       }
     });
@@ -475,7 +475,7 @@ describe("cancelling a run with an AbortSignal", () => {
 
   test("a late rejection of the abandoned work is not an unhandled rejection", async () => {
     const prog = program(function* () {
-      yield* awaitP(() =>
+      yield* promise(() =>
         Bun.sleep(5).then(() => Promise.reject(new Error("late"))),
       );
     });
@@ -540,7 +540,7 @@ describe("cancelling a run with an AbortSignal", () => {
     const order: string[] = [];
     const prog = program(function* () {
       try {
-        yield* awaitP(forever);
+        yield* promise(forever);
       } finally {
         yield* Log("flush");
       }

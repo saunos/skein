@@ -3,7 +3,7 @@ import { CLOSED, Channel } from "../src/concurrency/channel.ts";
 import { CancelledError, sleep } from "../src/concurrency/scope.ts";
 import {
   type Program,
-  awaitP,
+  promise,
   cancel,
   child,
   defer,
@@ -24,7 +24,7 @@ const Fail = effect("Fail")<string, never>();
 const waitForCancel = (name: string, log: string[]) =>
   program(function* () {
     try {
-      yield* awaitP((signal) => sleep(10_000, signal));
+      yield* promise((signal) => sleep(10_000, signal));
     } finally {
       log.push(`${name} stopped`);
     }
@@ -38,7 +38,7 @@ describe("scoped: the resource stack", () => {
       yield* defer(() => void log.push("deferred"));
       yield* use({ [Symbol.dispose]: () => void log.push("resource") });
       yield* spawn("b", waitForCancel("b", log));
-      yield* awaitP(() => sleep(5));
+      yield* promise(() => sleep(5));
       return "done";
     });
     expect(await prog.runAsync()).toBe("done");
@@ -52,9 +52,9 @@ describe("scoped: the resource stack", () => {
       program(function* () {
         while (true) {
           // The signal of the task aborts only after the deferred wait below.
-          const n = yield* awaitP((signal) => queue.take(signal));
+          const n = yield* promise((signal) => queue.take(signal));
           if (n === CLOSED) return;
-          yield* awaitP(() => sleep(1));
+          yield* promise(() => sleep(1));
           consumed.push(n);
         }
       });
@@ -63,7 +63,7 @@ describe("scoped: the resource stack", () => {
         // Count inside the thunk: if the abort wins the race in the same tick
         // as an accepted send, code after the yield* does not run.
         while (true)
-          yield* awaitP((signal) =>
+          yield* promise((signal) =>
             queue.send(produced, signal).then((ok) => ok && void produced++),
           );
       });
@@ -73,7 +73,7 @@ describe("scoped: the resource stack", () => {
       yield* defer(() => consumer.settled);
       yield* use(queue);
       yield* spawn("producer", produce(queue));
-      yield* awaitP(() => sleep(20));
+      yield* promise(() => sleep(20));
     });
     await prog.runAsync();
     expect(produced).toBeGreaterThan(5);
@@ -87,7 +87,7 @@ describe("scoped: the resource stack", () => {
         "spawner",
         program(function* () {
           try {
-            yield* awaitP((signal) => sleep(10_000, signal));
+            yield* promise((signal) => sleep(10_000, signal));
           } finally {
             // The scope is unwinding: it refuses new tasks.
             try {
@@ -111,7 +111,7 @@ describe("scoped: the resource stack", () => {
       const task = yield* spawn(
         "answer",
         program(function* () {
-          yield* awaitP(() => sleep(1));
+          yield* promise(() => sleep(1));
           return 42;
         }),
       );
@@ -154,16 +154,16 @@ describe("scoped: failures and cancellation", () => {
       yield* spawn(
         "boom",
         program(function* () {
-          yield* awaitP(() => sleep(5));
+          yield* promise(() => sleep(5));
           throw new Error("boom");
         }),
       );
       try {
-        yield* awaitP((signal) => sleep(10_000, signal));
+        yield* promise((signal) => sleep(10_000, signal));
         log.push("unreachable");
       } finally {
         // The cleanup of the body is shielded: this await runs to the end.
-        yield* awaitP((signal) => sleep(5, signal));
+        yield* promise((signal) => sleep(5, signal));
         log.push("body cleanup");
       }
     });
@@ -186,7 +186,7 @@ describe("scoped: failures and cancellation", () => {
       yield* spawn(
         "boom",
         program(function* () {
-          yield* awaitP(() => sleep(5));
+          yield* promise(() => sleep(5));
           throw new Error("task boom");
         }),
       );
@@ -227,7 +227,7 @@ describe("scoped: failures and cancellation", () => {
           throw new Error("boom");
         }),
       );
-      yield* awaitP((signal) => sleep(10_000, signal));
+      yield* promise((signal) => sleep(10_000, signal));
     });
     const error = await prog.runAsync().catch((e) => e);
     expect(error).toBeInstanceOf(SuppressedError);
@@ -245,7 +245,7 @@ describe("scoped: failures and cancellation", () => {
       yield* defer(
         () => void (sawAbortTogether = a.signal.aborted && b.signal.aborted),
       );
-      yield* awaitP((signal) => sleep(10_000, signal));
+      yield* promise((signal) => sleep(10_000, signal));
     });
     const controller = new AbortController();
     setTimeout(() => controller.abort("shutdown"), 5);
@@ -267,12 +267,12 @@ describe("scoped: failures and cancellation", () => {
     const prog = scoped("test", function* () {
       controller.abort("sync");
       try {
-        yield* awaitP(() => {
+        yield* promise(() => {
           started = true;
           return Promise.reject(new Error("should never run"));
         });
       } finally {
-        yield* awaitP(() => sleep(1));
+        yield* promise(() => sleep(1));
         log.push("cleanup");
       }
     });
@@ -289,13 +289,13 @@ describe("scoped: failures and cancellation", () => {
     const prog = scoped("test", function* () {
       const task = yield* spawn("t", waitForCancel("t", []));
       task.cancel("not needed");
-      const error = yield* awaitP(() =>
+      const error = yield* promise(() =>
         task.result.then(
           () => undefined,
           (e: unknown) => e,
         ),
       );
-      yield* awaitP(() => sleep(1));
+      yield* promise(() => sleep(1));
       return error;
     });
     expect(await prog.runAsync()).toBeInstanceOf(CancelledError);
@@ -323,7 +323,7 @@ describe("scoped: failures and cancellation", () => {
           throw new Error("inner boom");
         }),
       );
-      yield* awaitP((signal) => sleep(10_000, signal));
+      yield* promise((signal) => sleep(10_000, signal));
     });
     const outer = scoped("outer", function* () {
       try {
@@ -419,7 +419,7 @@ describe("scoped: handlers via .handle()", () => {
           yield* Fetch("slow");
         }),
       );
-      yield* awaitP(() => sleep(5));
+      yield* promise(() => sleep(5));
       return "done";
     });
     const result = await prog
@@ -451,7 +451,7 @@ describe("scoped: handlers via .handle()", () => {
           return yield* Fetch("b");
         }),
       );
-      yield* awaitP(() => sleep(2));
+      yield* promise(() => sleep(2));
       a.cancel("drop a");
       return yield* join(b);
     });
@@ -481,14 +481,14 @@ describe("scoped: handlers via .handle()", () => {
         "worker",
         program(function* () {
           try {
-            yield* awaitP((signal) => sleep(10_000, signal));
+            yield* promise((signal) => sleep(10_000, signal));
           } finally {
             yield* Flush("worker");
           }
         }),
       );
       try {
-        yield* awaitP((signal) => sleep(10_000, signal));
+        yield* promise((signal) => sleep(10_000, signal));
       } finally {
         yield* Flush("body");
       }
@@ -520,7 +520,7 @@ describe("scoped: handlers via .handle()", () => {
       try {
         yield* Fetch("never");
       } finally {
-        yield* awaitP(() => sleep(1));
+        yield* promise(() => sleep(1));
         log.push("cleanup");
       }
     });
@@ -569,7 +569,7 @@ describe("scoped: handlers via .handle()", () => {
     const log: string[] = [];
     const worker = program(function* () {
       try {
-        yield* awaitP(() => sleep(5));
+        yield* promise(() => sleep(5));
         yield* Fail("db down");
         return 42;
       } catch {
@@ -669,7 +669,7 @@ describe("scoped: handlers via .handle()", () => {
           yield* Fail("stop");
         }),
       );
-      yield* awaitP((signal) => sleep(10_000, signal));
+      yield* promise((signal) => sleep(10_000, signal));
     });
     const err = await prog
       .handle(Fail, (m) => cancel(m))

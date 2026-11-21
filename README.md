@@ -68,14 +68,14 @@ Programs are always sync generators. Waiting on a promise is itself an effect, `
 
 ```ts
 const prog = program(function* () {
-  const res = yield* awaitP(() => fetch(url)); // Response
+  const res = yield* promise(() => fetch(url)); // Response
   return res.status;
 });
 await prog.runAsync(); // really awaits
 prog.handle(Await, () => resume(fakeResponse)).run(); // or mock it; fetch is never called
 ```
 
-- `awaitP` takes a function that starts the work, not a promise. A promise would already be running when the effect is performed. With a function, the work starts only if the interpreter calls it: `runAsync()` does, a mock doesn't.
+- `promise` takes a function that starts the work, not a promise. A promise would already be running when the effect is performed. With a function, the work starts only if the interpreter calls it: `runAsync()` does, a mock doesn't.
 - `runAsync()` interprets `Await` effects. A rejected promise is thrown inside the program at the `yield*` site.
 - Use `.handleAsync(Def, async (payload, signal) => ...)` (or `.handleAllAsync({ ... })`) for async handlers. `.handle()` / `.handleAll()` are synchronous only. An async handler adds `AwaitEffect` to the program's type, so `.run()` is a compile error and only `runAsync()` / `runAsyncWith()` is allowed.
 - Async handlers are invoked lazily through an `Await` thunk: they receive the run's `AbortSignal` (or a never-aborting signal while unwinding) and are not started if the signal has already aborted.
@@ -88,7 +88,7 @@ const Fetch = effect("Fetch")<string, Response>();
 
 const prog = program(function* () {
   const res = yield* Fetch("https://api/users"); // what to do, not a running promise
-  return yield* awaitP(() => res.json()); // a plain await, not intercepted
+  return yield* promise(() => res.json()); // a plain await, not intercepted
 });
 
 prog
@@ -106,10 +106,10 @@ prog.handle(Fetch, () => resume(Response.json([]))).runAsync(); // test: no netw
 ```ts
 const prog = program(function* () {
   try {
-    const res = yield* awaitP((signal) => fetch(url, { signal })); // the thunk gets the signal of the run
+    const res = yield* promise((signal) => fetch(url, { signal })); // the thunk gets the signal of the run
     return res.status;
   } finally {
-    yield* awaitP(() => flushLogs()); // shielded: runs to the end, also after an abort
+    yield* promise(() => flushLogs()); // shielded: runs to the end, also after an abort
   }
 });
 
@@ -117,7 +117,7 @@ await prog.runAsyncWith({ signal: AbortSignal.timeout(1000) }); // rejects with 
 ```
 
 - Each await races the signal. If the signal aborts first, the driver stops waiting, and calls `return()` on the program. Then the promise rejects with `CancelledError`. Its `reason` is the abort reason.
-- The thunk of `awaitP` gets the signal of the run, so the work can stop too. A thunk with no parameter also works.
+- The thunk of `promise` gets the signal of the run, so the work can stop too. A thunk with no parameter also works.
 - Cleanup is shielded. While the program unwinds, its awaits run to the end and are not raced. Their thunks get a signal that never aborts.
 - If a `finally` block throws during the unwind, the promise rejects with a `SuppressedError`: `error` is the cleanup error, `suppressed` is the `CancelledError`.
 - If the signal has already aborted, the body does not start.
@@ -174,7 +174,7 @@ import {
   spawn,
   use,
 } from "@saunos/effects/concurrency";
-import { awaitP, resume } from "@saunos/effects/effect";
+import { promise, resume } from "@saunos/effects/effect";
 
 const pipeline = scoped("pipeline", function* () {
   const queue = new Channel<number>(10);
@@ -182,7 +182,7 @@ const pipeline = scoped("pipeline", function* () {
   yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
   yield* use(queue); // 2. close the queue
   yield* spawn("producer", produce(queue)); // 1. stop the producer
-  yield* awaitP((signal) => sleep(1000, signal));
+  yield* promise((signal) => sleep(1000, signal));
 }); // Program<Log | AwaitEffect, void>
 
 await pipeline

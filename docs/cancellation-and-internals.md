@@ -1,0 +1,135 @@
+# Cancellation & Internals
+
+This document covers the cancellation semantics of `runAsyncWith`, shielded cleanup, error suppression rules, and the internal protocols that make generator unwinding and cross-task effects work.
+
+## Cancellation Semantics (`runAsyncWith`)
+
+`prog.runAsyncWith({ signal }, ...args)` runs an async program with cooperative cancellation. `prog.runAsync(...args)` is equivalent to `prog.runAsyncWith({}, ...args)` using an internal `NEVER_ABORTED` signal.
+
+### Lifecycle of a Cancelled Run
+
+1. **Already aborted before start**: If `signal.aborted` is `true` when `runAsyncWith` is called, the generator body is **never started** and the returned promise rejects immediately with `new CancelledError(signal.reason)`.
+2. **Racing awaits (`settleOrAbort`)**: Each `Await` effect (whether from `promise` or from an async handler) is executed via `settleOrAbort(thunk, activeSignal)`:
+   - If `activeSignal.aborted` is already `true`, the thunk is **not called** and `{ kind: "aborted" }` is returned immediately.
+   - Otherwise, `thunk(activeSignal)` is called and raced against `activeSignal`'s `"abort"` event.
+   - The `"abort"` listener is removed in `.finally(...)` so long-lived signals never accumulate listeners across many awaits.
+   - If the thunk throws synchronously, it resolves to `{ kind: "throw", value }` (thrown into the generator at `yield*`).
+   - If the signal wins the race, the abandoned promise still has `.then(...)` handlers attached inside `settleOrAbort`, so a late rejection never becomes an unhandled promise rejection.
+3. **Unwinding & Shielded Cleanup**: When `settleOrAbort` returns `{ kind: "aborted" }`:
+   - The driver records `stopped = { error: new CancelledError(signal.reason) }` and calls `it.return(undefined)`.
+   - The generator enters its `finally` blocks.
+   - Because `stopped` is now set, every subsequent `Await` yielded during unwinding is executed with `NEVER_ABORTED` instead of `signal`.
+   - Cleanup awaits and cleanup async handlers therefore **run to completion** (shielded) and receive a non-aborting `AbortSignal`.
+4. **Final rejection**: Once the generator finishes unwinding, `runAsyncWith` throws `stopped.error` (`CancelledError`).
+
+### `SuppressedError` Rules
+
+Consistent with TC39 `DisposableStack` / `AsyncDisposableStack`, cleanup/secondary errors wrap the primary error in `SuppressedError(error, suppressed, message)`:
+
+| Situation | `SuppressedError.error` | `SuppressedError.suppressed` |
+| --- | --- | --- |
+| `finally` throws after run cancellation in `runAsyncWith` | Cleanup error | `CancelledError` |
+| `finally` throws after an unhandled effect stops `runAsyncWith` | Cleanup error | `UnhandledEffectError` |
+| Cleanup entry throws during `Scope` disposal after a task failed | Cleanup error | First task error |
+| `scoped` disposal fails with `S` after body already threw `B` (`B !== S`) | Scope error (`S`) | Body error (`B`) |
+
+### `currentSignal()`
+
+`currentSignal()` (exported from `src/effects/effect.ts`) is implemented as `promise((signal) => Promise.resolve(signal))`. It exposes the run's active `AbortSignal` to non-effect code:
+
+- Under `runAsync()` (no signal) or inside a shielded `finally` block, it returns a signal that never aborts.
+- Inside a `scoped` body, it returns the signal passed to the `scoped` run so outer aborts propagate into the scope.
+
+## Generator Driver Architecture
+
+Each `Program` instance wraps a generator function `body`, an immutable `Map<string, HandlerEntry>` of local handlers, optional `boundArgs` (from `.with()`), and optional `inherited` handlers (from `withHandlerEnv`).
+
+### `iterate` → `perform` → `unwind`
+
+```mermaid
+flowchart TD
+  A["iterate(args)<br/>create frame = Symbol('frame')"] --> B["step = it.next()"]
+  B --> C{step.done?}
+  C -- Yes --> D["done = true; return step.value"]
+  C -- No --> E["outcome = yield* perform(step.value, frame)"]
+  E --> F{outcome.kind}
+  F -- cancel --> G["return outcome.value<br/>(triggers finally → unwind)"]
+  F -- throw --> H["step = it.throw(outcome.value)"]
+  F -- next --> I["step = it.next(outcome.value)"]
+  H --> C
+  I --> C
+  G --> U["finally: if (!done) yield* unwind(it, frame)"]
+```
+
+Key mechanics inside `src/effects/effect.ts`:
+
+- **Forwarding**: If `perform` finds no handler for `eff.tag` in `this.handlers` or `this.inherited`, it executes `yield eff`, delegating upward to an enclosing `Program` frame or the outermost `run` / `runAsyncWith` driver.
+- **Lazy async handlers**: When a handler entry has `async: true`, `perform` yields `promise((signal) => entry.fn(eff.payload, signal))` rather than calling `entry.fn` immediately. That guarantees the outermost driver supplies the right `AbortSignal` (or `NEVER_ABORTED` during cleanup) and skips invocation if already aborted.
+- **Unwinding nested `finally` blocks**: Inside `unwind(it, frame)`, calling `perform` is itself wrapped in `try { ...; yielded = false } finally { if (yielded) yield* this.unwind(it, frame) }`. If an outer driver abandons `perform` mid-cleanup (for example, an unhandled effect inside an inner `finally` block), outer `finally` blocks of `it` still get driven to completion.
+
+## How `scoped` Shares Handlers & Routes Cross-Task Cancels
+
+Spawned tasks run concurrently on independent `runAsyncWith` drivers rather than on the parent generator's call stack. Two internal effects in `src/effects/effect.ts` bridge this gap transparently:
+
+### 1. Dynamic Handler Capture (`eff/CaptureHandlers`)
+
+When `scoped` starts, it runs `yield* captureHandlers()`.
+
+- The internal effect carries a mutable `Map<string, BoundHandler>` upward through every enclosing `Program.perform` frame until it reaches `run` / `runAsyncWith` (which resumes it with the populated map).
+- Each enclosing `Program` adds its handlers paired with its per-run `frame = Symbol("frame")` token, **without overwriting** keys already present—so innermost enclosing handlers win.
+- `scoped` filters out `eff/Await` and `eff/scope/*` so nested scopes do not leak each other's internal handlers.
+- Both the scope body and every spawned task are wrapped with `withHandlerEnv(prog, env)`, giving them fallback access to `env` beneath their own `.handle()` handlers.
+
+### 2. Cross-Task Cancel Routing (`eff/CancelFrame`)
+
+Suppose an outer `Program` frame `F` attaches `.handle(Fail, (r) => cancel(r))` outside `scoped`, and a spawned task yields `Fail("boom")`:
+
+```mermaid
+sequenceDiagram
+  participant Outer as Enclosing Frame F (.handle(Fail))
+  participant Scoped as scoped() body & finally
+  participant Scope as Scope
+  participant Task as Spawned Task (runTask)
+
+  Task->>Task: yield* Fail("boom")
+  Note over Task: Handled via env entry bound to frame F → returns cancel("boom")
+  Task->>Task: yield* cancelToFrame(F, "boom")
+  Note over Task: catchExternalCancel catches eff/CancelFrame,<br/>unwinds task finally blocks, returns CancelToFrame(F, "boom")
+  Task-->>Scope: runTask throws CancelToFrame(F, "boom")
+  Scope->>Scope: #fail(CancelToFrame) → aborts scope.signal & siblings
+  Scoped->>Scoped: awaitHandler sees scope.signal aborted → cancels body with INTERRUPTED
+  Scoped->>Scope: finally: yield* disposeShielded(scope)
+  Scope-->>Scoped: dispose rejects with CancelToFrame(F, "boom")
+  Scoped->>Outer: yield* cancelToFrame(F, "boom")
+  Note over Outer: Frame F matches req.frame === frame → returns cancel("boom")
+```
+
+This protocol guarantees:
+
+- The task's `finally` blocks run (and its `catch` blocks are skipped).
+- Every sibling task and scope resource unwinds in LIFO order before control returns to frame `F`.
+- Intermediate `catch` blocks between `scoped` and frame `F` cannot accidentally swallow the cancel.
+- If a nested `scoped` sits inside a spawned task, `CancelToFrame` bubbles cleanly out of both scopes to `F`.
+
+### 3. Shielded Scope Disposal (`disposeShielded`)
+
+Inside `scoped`'s `finally` block, `disposeShielded(scope)` starts `scope[Symbol.asyncDispose]()` once and awaits it with a two-stage pattern:
+
+```ts
+let outcome;
+try {
+  outcome = yield* promise(() => disposing);
+} finally {
+  if (!outcome) outcome = yield* promise(() => disposing);
+}
+```
+
+If the outer run was **not** cancelled when the body ended, the first `promise` is an ordinary await (still raced against `runSignal`). If `runSignal` aborts *while* the scope is in the middle of disposing, `runAsyncWith` cancels the first await and invokes `return()`, entering the inner `finally` block—where the driver is now unwinding with the shield up (`NEVER_ABORTED`), so the second `promise` waits for the exact same `disposing` promise to finish cleanly.
+
+## Type-Level Design Notes
+
+- **Phantom `ResumeType` brand**: `Effect<Tag, Payload, Resume>` stores `readonly [ResumeType]?: Resume` using a `declare const unique symbol` so TypeScript preserves the resume type structurally without any runtime field.
+- **Typestate `this:` gates**: `run(this: Program<never, R, Args>, ...)` and `runAsync(this: Program<AwaitEffect, R, Args>, ...)` use TypeScript's `this` parameter constraint to prevent running a program with unhandled effects.
+- **Readable missing-`.with()` error**: `[Symbol.iterator]()` returns `IteratorOf<E, R, Args>`. When `[] extends Args` is false (required arguments remain), `IteratorOf` resolves to `{ readonly "call .with(...args) before yield*": Args }`, surfacing an instructive compile error at the `yield*` site.
+- **Recursive `Spawned<E>`**: Extracts effects from `SpawnEffect<C, any>` and `ChildEffect<C>` recursively (`C | Spawned<C>`), terminating at programs that perform no further spawns.
+- **`HandledTags<H>`**: Excludes optional/`undefined` keys in `handleAll({ ... })` / `handleAllAsync({ ... })` so `{ Log: undefined }` does not falsely mark `Log` as handled.

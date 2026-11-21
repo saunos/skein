@@ -17,7 +17,7 @@ export {
 
 export {
   type Program,
-  awaitP,
+  promise,
   cancel,
   effect,
   program,
