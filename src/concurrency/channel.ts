@@ -50,7 +50,8 @@ export class Channel<T> implements Disposable, AsyncIterable<T> {
   trySend(value: T): boolean {
     if (this.#closed) return false;
     const taker = shift(this.#takers);
-    if (taker) taker(value); // hand off directly, the buffer stays empty
+    if (taker)
+      taker(value); // hand off directly, the buffer stays empty
     else if (this.#buffer.length < this.capacity) this.#buffer.push(value);
     else return false;
     return true;

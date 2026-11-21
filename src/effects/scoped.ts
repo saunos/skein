@@ -37,7 +37,6 @@
 import {
   Await,
   CancelToFrame,
-  CancelledError,
   Program,
   awaitP,
   cancel,
@@ -57,8 +56,13 @@ import {
   type Effect,
   type HandlerEnv,
   type Handlers,
-} from "../effect.ts";
-import { Scope, onAbort, type Task } from "./scope.ts";
+} from "./effect.ts";
+import {
+  CancelledError,
+  Scope,
+  onAbort,
+  type Task,
+} from "../concurrency/scope.ts";
 
 // ---------------------------------------------------------------------------
 // The effects
@@ -76,15 +80,24 @@ export interface SpawnRequest<E extends AnyEffect, R> {
 }
 
 /** Start a program as a task of the scope. `E` is the effects of that program. */
-export interface SpawnEffect<E extends AnyEffect = AnyEffect, R = unknown>
-  extends Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>> {}
+export interface SpawnEffect<
+  E extends AnyEffect = AnyEffect,
+  R = unknown,
+> extends Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>> {}
 /** Put a resource on the stack of the scope. */
 export type UseEffect<T = unknown> = Effect<"eff/scope/use", T, T>;
 /** Put a cleanup step on the stack of the scope. */
-export type DeferEffect = Effect<"eff/scope/defer", () => PromiseLike<void> | void, void>;
+export type DeferEffect = Effect<
+  "eff/scope/defer",
+  () => PromiseLike<void> | void,
+  void
+>;
 /** Make a nested scope for code that is not an effect. `E` is the effects of the programs that it spawns. */
-export interface ChildEffect<E extends AnyEffect = AnyEffect>
-  extends Effect<"eff/scope/child", string, ScopeHandle<E>> {}
+export interface ChildEffect<E extends AnyEffect = AnyEffect> extends Effect<
+  "eff/scope/child",
+  string,
+  ScopeHandle<E>
+> {}
 
 /** Scope effects whose nested spawns and child handles are bounded to effects in `E` (plus Await and scope effects). */
 export type ScopeEffectOf<E extends AnyEffect = never> =
@@ -105,15 +118,24 @@ export interface ScopeHandle<E extends AnyEffect> {
   readonly name: string;
   readonly signal: AbortSignal;
   /** Start `program` as a task of this scope. It uses the enclosing handlers of `scoped`. */
-  spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>;
+  spawn<R>(
+    name: string,
+    program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>,
+  ): Task<R>;
   cancel(reason?: unknown): void;
 }
 
 // Each helper is generic per call (as `awaitP` is), so each effect resumes
 // with its own type. The `effect(...)` defs below are the untyped makers.
-const SpawnDef = effect("eff/scope/spawn")<SpawnRequest<AnyEffect, unknown>, Task<unknown>>();
+const SpawnDef = effect("eff/scope/spawn")<
+  SpawnRequest<AnyEffect, unknown>,
+  Task<unknown>
+>();
 const UseDef = effect("eff/scope/use")<unknown, unknown>();
-const DeferDef = effect("eff/scope/defer")<() => PromiseLike<void> | void, void>();
+const DeferDef = effect("eff/scope/defer")<
+  () => PromiseLike<void> | void,
+  void
+>();
 const ChildDef = effect("eff/scope/child")<string, ScopeHandle<AnyEffect>>();
 
 /**
@@ -122,8 +144,14 @@ const ChildDef = effect("eff/scope/child")<string, ScopeHandle<AnyEffect>>();
  * `.handle()` handlers of `scoped` (after the program's own handlers).
  * Throws at the `yield*` if the scope is closing or cancelled.
  */
-export function spawn<E extends AnyEffect, R>(name: string, program: Program<E, R, []>): SpawnEffect<E, R> {
-  return SpawnDef({ name, program } as SpawnRequest<AnyEffect, unknown>) as unknown as SpawnEffect<E, R>;
+export function spawn<E extends AnyEffect, R>(
+  name: string,
+  program: Program<E, R, []>,
+): SpawnEffect<E, R> {
+  return SpawnDef({ name, program } as SpawnRequest<
+    AnyEffect,
+    unknown
+  >) as unknown as SpawnEffect<E, R>;
 }
 
 /** Wait for a task, and get its result. Rejects as the task does. */
@@ -132,7 +160,9 @@ export function join<R>(task: Task<R>): AwaitEffect<R> {
 }
 
 /** Put `resource` on the stack of the scope, and get it back. The scope disposes it when it unwinds. */
-export function use<T extends AsyncDisposable | Disposable | null | undefined>(resource: T): UseEffect<T> {
+export function use<T extends AsyncDisposable | Disposable | null | undefined>(
+  resource: T,
+): UseEffect<T> {
   return UseDef(resource) as UseEffect<T>;
 }
 
@@ -146,7 +176,9 @@ export function defer(onDispose: () => PromiseLike<void> | void): DeferEffect {
  * effect. `E` is the effects of the programs that the handle spawns; those
  * effects bubble out of `scoped` so enclosing `.handle()` calls cover them.
  */
-export function child<E extends AnyEffect = never>(name: string): ChildEffect<E> {
+export function child<E extends AnyEffect = never>(
+  name: string,
+): ChildEffect<E> {
   return ChildDef(name) as unknown as ChildEffect<E>;
 }
 
@@ -161,13 +193,18 @@ export function child<E extends AnyEffect = never>(name: string): ChildEffect<E>
  * programs that spawn nothing.
  */
 type Spawned<E> =
-  E extends SpawnEffect<infer C, any> ? C | Spawned<C> : E extends ChildEffect<infer C> ? C | Spawned<C> : never;
+  E extends SpawnEffect<infer C, any>
+    ? C | Spawned<C>
+    : E extends ChildEffect<infer C>
+      ? C | Spawned<C>
+      : never;
 
 /**
  * What a `scoped` program needs from outer handlers: every effect of the body
  * and of every spawned program / child handle, minus scope effects, plus Await.
  */
-type ScopedEffects<E extends AnyEffect> = Exclude<E | Spawned<E>, AwaitEffect | { tag: ScopeTag }> | AwaitEffect;
+type ScopedEffects<E extends AnyEffect> =
+  Exclude<E | Spawned<E>, AwaitEffect | { tag: ScopeTag }> | AwaitEffect;
 
 // ---------------------------------------------------------------------------
 // `scoped`
@@ -205,7 +242,8 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     const captured = yield* captureHandlers();
     const env = new Map<string, BoundHandler>();
     for (const [tag, bound] of captured) {
-      if (tag !== Await.tag && !tag.startsWith(SCOPE_PREFIX)) env.set(tag, bound);
+      if (tag !== Await.tag && !tag.startsWith(SCOPE_PREFIX))
+        env.set(tag, bound);
     }
 
     // The signal of the run. Inside an outer `scoped`, it is the signal that
@@ -214,7 +252,9 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     const scope = new Scope(name);
     let interrupted = false;
     // Rule: a cancel of the run is a hard stop. All tasks see it at once.
-    const stopOnRunAbort = onAbort(runSignal, () => scope.cancel(runSignal.reason));
+    const stopOnRunAbort = onAbort(runSignal, () =>
+      scope.cancel(runSignal.reason),
+    );
     // One signal for the body's awaits: the run, or a task failure.
     const interruptSignal = AbortSignal.any([runSignal, scope.signal]);
 
@@ -240,7 +280,10 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
         return cancel(INTERRUPTED);
       }
       const settled = await settleOrAbort(start, interruptSignal);
-      if (settled.kind === "aborted" || (settled.kind === "throw" && settled.value instanceof CancelToFrame)) {
+      if (
+        settled.kind === "aborted" ||
+        (settled.kind === "throw" && settled.value instanceof CancelToFrame)
+      ) {
         interrupted = true;
         return cancel(INTERRUPTED);
       }
@@ -252,7 +295,9 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     // async handlers from outer `.handleAsync()` calls are also interrupted
     // and receive `interruptSignal` if a sibling task fails.
     const bodyProg = withHandlerEnv(
-      new Program<AnyEffect, unknown>(() => body(...args)).handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>),
+      new Program<AnyEffect, unknown>(() => body(...args)).handleAll(
+        scopeHandlers(scope, env) as Handlers<AnyEffect>,
+      ),
       env,
     );
     const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
@@ -287,13 +332,24 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
         // If cleanup failed after a CancelToFrame, report the cleanup error
         // without exposing the internal CancelToFrame sentinel.
         const scopeError =
-          err instanceof SuppressedError && err.suppressed instanceof CancelToFrame ? err.error : err;
+          err instanceof SuppressedError &&
+          err.suppressed instanceof CancelToFrame
+            ? err.error
+            : err;
         const bodyError = bodyFailure?.error;
         // The interruptedError above only says "interrupted"; the task error replaces it.
-        if (!bodyFailure || bodyError === scopeError || (interruptedError && bodyError === interruptedError)) {
+        if (
+          !bodyFailure ||
+          bodyError === scopeError ||
+          (interruptedError && bodyError === interruptedError)
+        ) {
           throw scopeError;
         }
-        throw new SuppressedError(scopeError, bodyError, `scope "${name}": the scope failed after the body failed`);
+        throw new SuppressedError(
+          scopeError,
+          bodyError,
+          `scope "${name}": the scope failed after the body failed`,
+        );
       }
     }
   }) as unknown as Program<ScopedEffects<E>, R, Args>;
@@ -333,12 +389,21 @@ function* disposeShielded(scope: Scope) {
  * enclosing handlers of `scoped`; spawned programs inherit them alongside
  * scope handlers for the scope that they run in.
  */
-function scopeHandlers(scope: Scope, env: HandlerEnv): Record<string, AnyHandlerFn> {
+function scopeHandlers(
+  scope: Scope,
+  env: HandlerEnv,
+): Record<string, AnyHandlerFn> {
   return {
     [SpawnDef.tag]: ({ name, program }: SpawnRequest<AnyEffect, unknown>) =>
-      resume(scope.spawn(name, (task) => runTask(program, scope, env, task.signal))),
-    [UseDef.tag]: (resource: AsyncDisposable | Disposable | null | undefined) => resume(scope.use(resource)),
-    [DeferDef.tag]: (onDispose: () => PromiseLike<void> | void) => (scope.defer(onDispose), resume()),
+      resume(
+        scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
+      ),
+    [UseDef.tag]: (resource: AsyncDisposable | Disposable | null | undefined) =>
+      resume(scope.use(resource)),
+    [DeferDef.tag]: (onDispose: () => PromiseLike<void> | void) => (
+      scope.defer(onDispose),
+      resume()
+    ),
     [ChildDef.tag]: (name: string) => resume(handleOf(scope.child(name), env)),
   };
 }
@@ -376,7 +441,8 @@ function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
   return {
     name: scope.name,
     signal: scope.signal,
-    spawn: (name, program) => scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
+    spawn: (name, program) =>
+      scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
     cancel: (reason) => scope.cancel(reason),
   };
 }

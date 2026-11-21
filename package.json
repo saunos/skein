@@ -4,13 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./effect": "./src/effect.ts",
+    "./effects": "./src/effects/index.ts",
     "./concurrency": "./src/concurrency/index.ts"
   },
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
-    "example": "bun examples/basic.ts"
+    "example": "bun examples/basic.ts",
+    "viz": "open visualizer/index.html"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",

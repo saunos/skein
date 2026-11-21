@@ -13,14 +13,29 @@
  * whatever it blocks on (`sleep`, `Channel.send/take`, `fetch`, ...).
  */
 
-import { CancelledError } from "../effect.ts";
+/**
+ * Thrown when a run stops because its signal aborted. `reason` is the
+ * abort reason of the signal.
+ */
+export class CancelledError extends Error {
+  override readonly name = "CancelledError";
+  constructor(readonly reason?: unknown) {
+    super(
+      reason instanceof Error ? `cancelled: ${reason.message}` : "cancelled",
+      { cause: reason },
+    );
+  }
+}
 
 /**
  * Run `fn` once when `signal` aborts. Disposing the result removes the
  * listener, so `using _ = onAbort(...)` scopes it to the enclosing block.
  * Without a signal it is a no-op.
  */
-export function onAbort(signal: AbortSignal | undefined, fn: () => void): Disposable {
+export function onAbort(
+  signal: AbortSignal | undefined,
+  fn: () => void,
+): Disposable {
   if (!signal) return { [Symbol.dispose]() {} };
   signal.addEventListener("abort", fn, { once: true });
   return { [Symbol.dispose]: () => signal.removeEventListener("abort", fn) };
@@ -30,7 +45,10 @@ export function onAbort(signal: AbortSignal | undefined, fn: () => void): Dispos
  * Wait `ms`, or less if `signal` aborts first. Never rejects.
  * Resolves true if the full time passed, false if aborted.
  */
-export async function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+export async function sleep(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
   if (signal?.aborted) return false;
   const { promise, resolve } = Promise.withResolvers<boolean>();
   const timer = setTimeout(resolve, ms, true);
@@ -138,7 +156,9 @@ export class Scope implements AsyncDisposable {
     parent?: Scope,
   ) {
     this.#parent = parent;
-    this.signal = parent ? AbortSignal.any([parent.signal, this.#controller.signal]) : this.#controller.signal;
+    this.signal = parent
+      ? AbortSignal.any([parent.signal, this.#controller.signal])
+      : this.#controller.signal;
   }
 
   /** True after disposal starts. After that, the scope accepts no new tasks or resources. */
@@ -152,7 +172,9 @@ export class Scope implements AsyncDisposable {
    * `null` and `undefined` are accepted and ignored, as in `AsyncDisposableStack.use`.
    * Throws if disposal has started. In that case the caller still owns the resource.
    */
-  use<T extends AsyncDisposable | Disposable | null | undefined>(resource: T): T {
+  use<T extends AsyncDisposable | Disposable | null | undefined>(
+    resource: T,
+  ): T {
     this.#assertOpen("use a resource");
     return this.#stack.use(resource);
   }
@@ -190,7 +212,10 @@ export class Scope implements AsyncDisposable {
    */
   spawn<T>(name: string, body: (task: TaskHandle) => Promise<T>): Task<T> {
     this.#assertOpen(`spawn "${name}"`);
-    if (this.signal.aborted) throw new Error(`cannot spawn "${name}": scope "${this.name}" is cancelled`);
+    if (this.signal.aborted)
+      throw new Error(
+        `cannot spawn "${name}": scope "${this.name}" is cancelled`,
+      );
     const task = new Task(name, this.signal, body);
     // An AsyncDisposableStack cannot remove entries. So the stack entry holds
     // the task through this variable, and the variable is cleared when the task
@@ -207,7 +232,8 @@ export class Scope implements AsyncDisposable {
       () => (running = undefined),
       (error) => {
         running = undefined;
-        if (!(error instanceof CancelledError && task.signal.aborted)) this.#fail(error);
+        if (!(error instanceof CancelledError && task.signal.aborted))
+          this.#fail(error);
       },
     );
     this.#stack.defer(() => running?.[Symbol.asyncDispose]());
@@ -220,7 +246,8 @@ export class Scope implements AsyncDisposable {
   }
 
   #assertOpen(action: string): void {
-    if (this.#closing) throw new Error(`cannot ${action}: scope "${this.name}" is closing`);
+    if (this.#closing)
+      throw new Error(`cannot ${action}: scope "${this.name}" is closing`);
   }
 
   #fail(error: unknown): void {
@@ -254,7 +281,11 @@ export class Scope implements AsyncDisposable {
       cleanup = { error };
     }
     if (this.#failure && cleanup) {
-      throw new SuppressedError(cleanup.error, this.#failure.error, `scope "${this.name}": cleanup failed after a task failed`);
+      throw new SuppressedError(
+        cleanup.error,
+        this.#failure.error,
+        `scope "${this.name}": cleanup failed after a task failed`,
+      );
     }
     if (this.#failure) throw this.#failure.error;
     if (cleanup) throw cleanup.error;

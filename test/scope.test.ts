@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { CLOSED, Channel } from "../src/concurrency/channel.ts";
-import { Scope, hold, sleep } from "../src/concurrency/scope.ts";
-import { CancelledError } from "../src/effect.ts";
+import {
+  CancelledError,
+  Scope,
+  hold,
+  sleep,
+} from "../src/concurrency/scope.ts";
 
 describe("Scope", () => {
   test("leaving the block cancels running tasks and waits for them", async () => {
@@ -94,7 +98,13 @@ describe("Scope as a resource stack", () => {
       scope.spawn("b", task("b"));
       await sleep(5);
     }
-    expect(log).toEqual(["b stopped", "adopted value", "resource", "deferred", "a stopped"]);
+    expect(log).toEqual([
+      "b stopped",
+      "adopted value",
+      "resource",
+      "deferred",
+      "a stopped",
+    ]);
   });
 
   test("a graceful shutdown: stop the producer, close the queue, let the consumer drain", async () => {
@@ -106,7 +116,11 @@ describe("Scope as a resource stack", () => {
       const consumer = scope.spawn("consumer", async (t) => {
         // The consumer reads until the queue is closed and empty. Its signal
         // aborts only after the deferred wait below, so it is never cut short.
-        for (let n = await queue.take(t.signal); n !== CLOSED; n = await queue.take(t.signal)) {
+        for (
+          let n = await queue.take(t.signal);
+          n !== CLOSED;
+          n = await queue.take(t.signal)
+        ) {
           await sleep(1);
           consumed.push(n);
         }

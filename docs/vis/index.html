@@ -1,0 +1,3705 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>@saunos/effects — Interactive Visualizer</title>
+    <style>
+      :root {
+        --bg: #090d16;
+        --bg-elev: #111827;
+        --bg-card: #151e30;
+        --bg-code: #0c1220;
+        --border: #233047;
+        --border-hi: #36496b;
+        --text: #e5ecf6;
+        --text-dim: #94a3b8;
+        --text-muted: #64748b;
+
+        --c-effect: #818cf8;
+        --c-effect-bg: rgba(129, 140, 248, 0.14);
+        --c-resume: #34d399;
+        --c-resume-bg: rgba(52, 211, 153, 0.14);
+        --c-cancel: #fbbf24;
+        --c-cancel-bg: rgba(251, 191, 36, 0.15);
+        --c-error: #f43f5e;
+        --c-error-bg: rgba(244, 63, 94, 0.15);
+        --c-shield: #38bdf8;
+        --c-shield-bg: rgba(56, 189, 248, 0.14);
+        --c-scope: #2dd4bf;
+        --c-scope-bg: rgba(45, 212, 191, 0.14);
+        --c-channel: #fb923c;
+        --c-channel-bg: rgba(251, 146, 60, 0.15);
+
+        --mono:
+          ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas,
+          "Liberation Mono", monospace;
+        --sans:
+          -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto,
+          sans-serif;
+        --radius: 10px;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      code,
+      pre {
+        font-family: var(--mono);
+      }
+
+      button {
+        font-family: inherit;
+        cursor: pointer;
+      }
+
+      /* Shell */
+      .shell {
+        max-width: 1420px;
+        margin: 0 auto;
+        padding: 20px 24px 48px;
+      }
+
+      .topbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid var(--border);
+        margin-bottom: 20px;
+      }
+
+      .brand {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .brand-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 19px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .brand-badge {
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: var(--c-effect-bg);
+        color: var(--c-effect);
+        border: 1px solid rgba(129, 140, 248, 0.3);
+      }
+
+      .brand-sub {
+        font-size: 13px;
+        color: var(--text-dim);
+      }
+
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        align-items: center;
+      }
+
+      .legend-item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: var(--text-dim);
+      }
+
+      .dot {
+        width: 9px;
+        height: 9px;
+        border-radius: 50%;
+        display: inline-block;
+      }
+
+      /* Tabs */
+      .tabs {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 20px;
+      }
+
+      .tab-btn {
+        background: var(--bg-elev);
+        color: var(--text-dim);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 10px 16px;
+        font-size: 13px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        transition: all 0.15s ease;
+      }
+
+      .tab-btn:hover {
+        border-color: var(--border-hi);
+        color: var(--text);
+      }
+
+      .tab-btn.active {
+        background: linear-gradient(
+          180deg,
+          rgba(129, 140, 248, 0.18),
+          rgba(129, 140, 248, 0.08)
+        );
+        border-color: var(--c-effect);
+        color: var(--text);
+        box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.25);
+      }
+
+      .tab-num {
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 1px 6px;
+        border-radius: 5px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text-dim);
+      }
+
+      .tab-btn.active .tab-num {
+        background: var(--c-effect);
+        color: #090d16;
+      }
+
+      /* Scenario Pills & Playback Controls */
+      .controls-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        background: var(--bg-elev);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 12px 14px;
+        margin-bottom: 16px;
+      }
+
+      .pill-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .pill {
+        background: var(--bg-card);
+        color: var(--text-dim);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 6px 11px;
+        font-size: 12px;
+        font-weight: 500;
+        transition: all 0.14s ease;
+      }
+
+      .pill:hover {
+        border-color: var(--border-hi);
+        color: var(--text);
+      }
+
+      .pill.active {
+        background: var(--c-effect-bg);
+        border-color: var(--c-effect);
+        color: #fff;
+      }
+
+      .playback {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .btn {
+        background: var(--bg-card);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        padding: 6px 11px;
+        font-size: 12px;
+        font-weight: 600;
+        transition: all 0.14s ease;
+      }
+
+      .btn:hover:not(:disabled) {
+        border-color: var(--border-hi);
+        background: #1c273e;
+      }
+
+      .btn:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+
+      .btn-primary {
+        background: var(--c-effect);
+        color: #090d16;
+        border-color: var(--c-effect);
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: #98a2fa;
+        border-color: #98a2fa;
+      }
+
+      .btn-danger {
+        background: var(--c-error-bg);
+        color: #fda4af;
+        border-color: rgba(244, 63, 94, 0.45);
+      }
+
+      .btn-danger:hover:not(:disabled) {
+        background: rgba(244, 63, 94, 0.25);
+      }
+
+      .btn-scope {
+        background: var(--c-scope-bg);
+        color: #5eead4;
+        border-color: rgba(45, 212, 191, 0.4);
+      }
+
+      .btn-scope:hover:not(:disabled) {
+        background: rgba(45, 212, 191, 0.25);
+      }
+
+      .step-counter {
+        font-family: var(--mono);
+        font-size: 12px;
+        color: var(--text-dim);
+        min-width: 68px;
+        text-align: center;
+      }
+
+      /* Scrubber */
+      .scrubber {
+        display: flex;
+        gap: 4px;
+        margin-bottom: 16px;
+      }
+
+      .scrub-seg {
+        flex: 1;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--bg-card);
+        border: none;
+        padding: 0;
+        transition:
+          background 0.15s ease,
+          transform 0.15s ease;
+      }
+
+      .scrub-seg.done {
+        background: rgba(129, 140, 248, 0.45);
+      }
+
+      .scrub-seg.current {
+        background: var(--c-effect);
+        transform: scaleY(1.4);
+      }
+
+      .scrub-seg.kind-error.current {
+        background: var(--c-error);
+      }
+      .scrub-seg.kind-cancel.current {
+        background: var(--c-cancel);
+      }
+      .scrub-seg.kind-resume.current {
+        background: var(--c-resume);
+      }
+      .scrub-seg.kind-shield.current {
+        background: var(--c-shield);
+      }
+      .scrub-seg.kind-scope.current {
+        background: var(--c-scope);
+      }
+
+      /* Narration Banner */
+      .narration {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-left: 4px solid var(--c-effect);
+        border-radius: var(--radius);
+        padding: 13px 16px;
+        margin-bottom: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .narration.kind-resume {
+        border-left-color: var(--c-resume);
+      }
+      .narration.kind-cancel {
+        border-left-color: var(--c-cancel);
+      }
+      .narration.kind-error {
+        border-left-color: var(--c-error);
+      }
+      .narration.kind-shield {
+        border-left-color: var(--c-shield);
+      }
+      .narration.kind-scope {
+        border-left-color: var(--c-scope);
+      }
+
+      .narration-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .narration-title {
+        font-weight: 700;
+        font-size: 15px;
+      }
+
+      .narration-tag {
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text-dim);
+      }
+
+      .narration-body {
+        color: var(--text-dim);
+        font-size: 13.5px;
+      }
+
+      /* Grid Layouts */
+      .grid-2 {
+        display: grid;
+        grid-template-columns: minmax(340px, 1fr) minmax(420px, 1.25fr);
+        gap: 16px;
+        align-items: start;
+      }
+
+      .grid-2-eq {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        align-items: start;
+      }
+
+      @media (max-width: 980px) {
+        .grid-2,
+        .grid-2-eq {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      /* Cards */
+      .card {
+        background: var(--bg-elev);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        overflow: hidden;
+      }
+
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 14px;
+        background: rgba(255, 255, 255, 0.02);
+        border-bottom: 1px solid var(--border);
+        font-size: 12px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--text-dim);
+      }
+
+      .card-body {
+        padding: 14px;
+      }
+
+      /* Code Viewer */
+      .code-block {
+        background: var(--bg-code);
+        font-family: var(--mono);
+        font-size: 12.5px;
+        line-height: 1.65;
+        padding: 10px 0;
+        overflow-x: auto;
+      }
+
+      .code-line {
+        display: flex;
+        padding: 0 14px 0 0;
+        border-left: 3px solid transparent;
+        transition: background 0.15s ease;
+      }
+
+      .code-line.active {
+        background: rgba(129, 140, 248, 0.16);
+        border-left-color: var(--c-effect);
+      }
+
+      .code-line.active.kind-resume {
+        background: var(--c-resume-bg);
+        border-left-color: var(--c-resume);
+      }
+      .code-line.active.kind-cancel {
+        background: var(--c-cancel-bg);
+        border-left-color: var(--c-cancel);
+      }
+      .code-line.active.kind-error {
+        background: var(--c-error-bg);
+        border-left-color: var(--c-error);
+      }
+      .code-line.active.kind-shield {
+        background: var(--c-shield-bg);
+        border-left-color: var(--c-shield);
+      }
+      .code-line.active.kind-scope {
+        background: var(--c-scope-bg);
+        border-left-color: var(--c-scope);
+      }
+
+      .line-no {
+        user-select: none;
+        width: 36px;
+        text-align: right;
+        padding-right: 12px;
+        color: var(--text-muted);
+        flex-shrink: 0;
+      }
+
+      .line-txt {
+        white-space: pre;
+        color: #d8e1f0;
+      }
+
+      /* Typestate Bar */
+      .typestate-box {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: var(--bg-code);
+        border: 1px solid var(--border);
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+
+      .typestate-label {
+        font-size: 10.5px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--text-muted);
+        margin-bottom: 5px;
+      }
+
+      .type-chip {
+        display: inline-block;
+        padding: 2px 7px;
+        border-radius: 5px;
+        margin-right: 5px;
+        margin-bottom: 3px;
+        font-weight: 600;
+      }
+
+      .type-chip.unhandled {
+        background: var(--c-effect-bg);
+        color: var(--c-effect);
+        border: 1px solid rgba(129, 140, 248, 0.35);
+      }
+
+      .type-chip.handled {
+        background: rgba(148, 163, 184, 0.08);
+        color: var(--text-muted);
+        text-decoration: line-through;
+      }
+
+      .type-chip.ready {
+        background: var(--c-resume-bg);
+        color: var(--c-resume);
+        border: 1px solid rgba(52, 211, 153, 0.35);
+      }
+
+      .type-chip.await {
+        background: var(--c-shield-bg);
+        color: var(--c-shield);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+      }
+
+      /* Handler Onion / Frames */
+      .frames-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .frame-box {
+        border: 1px solid var(--border);
+        border-radius: 9px;
+        padding: 10px 12px;
+        background: var(--bg-card);
+        transition: all 0.2s ease;
+        position: relative;
+      }
+
+      .frame-box.active {
+        border-color: var(--c-effect);
+        box-shadow:
+          0 0 0 1px rgba(129, 140, 248, 0.3),
+          0 6px 20px rgba(0, 0, 0, 0.3);
+      }
+
+      .frame-box.active.kind-resume {
+        border-color: var(--c-resume);
+        box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.35);
+      }
+      .frame-box.active.kind-cancel {
+        border-color: var(--c-cancel);
+        box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.35);
+      }
+      .frame-box.active.kind-error {
+        border-color: var(--c-error);
+        box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.35);
+      }
+      .frame-box.active.kind-shield {
+        border-color: var(--c-shield);
+        box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.35);
+      }
+
+      .frame-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .frame-name {
+        font-family: var(--mono);
+        font-weight: 700;
+        font-size: 12.5px;
+      }
+
+      .frame-status {
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.06);
+        color: var(--text-dim);
+      }
+
+      .frame-status.suspended {
+        background: var(--c-effect-bg);
+        color: var(--c-effect);
+      }
+      .frame-status.running {
+        background: var(--c-resume-bg);
+        color: var(--c-resume);
+      }
+      .frame-status.unwinding {
+        background: var(--c-shield-bg);
+        color: var(--c-shield);
+      }
+      .frame-status.cancelled {
+        background: var(--c-cancel-bg);
+        color: var(--c-cancel);
+      }
+      .frame-status.aborted {
+        background: var(--c-error-bg);
+        color: var(--c-error);
+      }
+      .frame-status.done {
+        background: rgba(148, 163, 184, 0.14);
+        color: var(--text-dim);
+      }
+
+      .frame-detail {
+        margin-top: 6px;
+        font-size: 12px;
+        color: var(--text-dim);
+        font-family: var(--mono);
+      }
+
+      .flow-arrow {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 5px 10px;
+        border-radius: 6px;
+        font-family: var(--mono);
+        font-size: 12px;
+        font-weight: 600;
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px dashed var(--border);
+        color: var(--text-dim);
+      }
+
+      .flow-arrow.effect {
+        background: var(--c-effect-bg);
+        border-color: var(--c-effect);
+        color: #c7d2fe;
+      }
+      .flow-arrow.resume {
+        background: var(--c-resume-bg);
+        border-color: var(--c-resume);
+        color: #a7f3d0;
+      }
+      .flow-arrow.cancel {
+        background: var(--c-cancel-bg);
+        border-color: var(--c-cancel);
+        color: #fde68a;
+      }
+      .flow-arrow.error {
+        background: var(--c-error-bg);
+        border-color: var(--c-error);
+        color: #fecdd3;
+      }
+      .flow-arrow.shield {
+        background: var(--c-shield-bg);
+        border-color: var(--c-shield);
+        color: #bae6fd;
+      }
+
+      /* Scope Stack Visual */
+      .lifo-stack {
+        display: flex;
+        flex-direction: column-reverse;
+        gap: 8px;
+        min-height: 190px;
+        padding: 12px;
+        border-radius: 8px;
+        background: var(--bg-code);
+        border: 1px solid var(--border);
+        position: relative;
+      }
+
+      .lifo-empty {
+        color: var(--text-muted);
+        font-family: var(--mono);
+        font-size: 12px;
+        text-align: center;
+        margin: auto;
+      }
+
+      .stack-entry {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 9px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        font-family: var(--mono);
+        font-size: 12px;
+        transition: all 0.2s ease;
+      }
+
+      .stack-entry.kind-task {
+        border-left: 4px solid var(--c-scope);
+      }
+      .stack-entry.kind-resource {
+        border-left: 4px solid var(--c-channel);
+      }
+      .stack-entry.kind-defer {
+        border-left: 4px solid var(--c-shield);
+      }
+      .stack-entry.kind-child {
+        border-left: 4px solid var(--c-effect);
+      }
+
+      .stack-entry.active {
+        border-color: var(--c-cancel);
+        background: rgba(251, 191, 36, 0.1);
+        transform: translateX(4px);
+      }
+
+      .stack-entry.disposed {
+        opacity: 0.42;
+        text-decoration: line-through;
+      }
+
+      .stack-entry.failed {
+        border-color: var(--c-error);
+        background: var(--c-error-bg);
+      }
+
+      .stack-idx {
+        color: var(--text-muted);
+        font-size: 11px;
+        min-width: 24px;
+      }
+
+      /* Pipeline Diagram */
+      .pipeline-stage {
+        display: grid;
+        grid-template-columns: 1fr 1.3fr 1fr;
+        gap: 12px;
+        align-items: center;
+        padding: 14px;
+        background: var(--bg-code);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        margin-bottom: 14px;
+      }
+
+      .pipe-node {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px;
+        background: var(--bg-card);
+        text-align: center;
+      }
+
+      .pipe-node.running {
+        border-color: var(--c-resume);
+      }
+      .pipe-node.draining {
+        border-color: var(--c-shield);
+      }
+      .pipe-node.stopped {
+        border-color: var(--border);
+        opacity: 0.65;
+      }
+      .pipe-node.aborted {
+        border-color: var(--c-error);
+        background: var(--c-error-bg);
+      }
+
+      .pipe-title {
+        font-family: var(--mono);
+        font-weight: 700;
+        font-size: 12.5px;
+      }
+
+      .pipe-state {
+        font-size: 11.5px;
+        color: var(--text-dim);
+        margin-top: 3px;
+      }
+
+      .channel-slots {
+        display: flex;
+        gap: 5px;
+        justify-content: center;
+        margin-top: 8px;
+      }
+
+      .slot {
+        width: 30px;
+        height: 28px;
+        border-radius: 5px;
+        border: 1px dashed var(--border-hi);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--mono);
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--text-muted);
+      }
+
+      .slot.filled {
+        background: var(--c-channel-bg);
+        border: 1px solid var(--c-channel);
+        color: #fed7aa;
+      }
+
+      .slot.stranded {
+        background: var(--c-error-bg);
+        border: 1px solid var(--c-error);
+        color: #fecdd3;
+      }
+
+      /* Signal Tree & Scoped Architecture */
+      .signal-tree {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-family: var(--mono);
+        font-size: 12px;
+      }
+
+      .sig-node {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 11px;
+        border-radius: 7px;
+        background: var(--bg-code);
+        border: 1px solid var(--border);
+      }
+
+      .sig-node.indent-1 {
+        margin-left: 20px;
+      }
+      .sig-node.indent-2 {
+        margin-left: 40px;
+      }
+
+      .sig-node.aborted {
+        border-color: var(--c-error);
+        background: var(--c-error-bg);
+      }
+      .sig-node.shielded {
+        border-color: var(--c-shield);
+        background: var(--c-shield-bg);
+      }
+      .sig-node.active {
+        border-color: var(--c-resume);
+      }
+
+      .env-table {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .env-pill {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        padding: 4px 8px;
+        border-radius: 6px;
+        background: var(--bg-code);
+        border: 1px solid var(--border);
+        color: var(--text);
+      }
+
+      .env-pill.captured {
+        border-color: var(--c-effect);
+        background: var(--c-effect-bg);
+      }
+
+      .env-pill.filtered {
+        opacity: 0.45;
+        text-decoration: line-through;
+      }
+
+      .log-box {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        background: var(--bg-code);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 10px 12px;
+        max-height: 200px;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .log-entry {
+        color: var(--text-dim);
+      }
+      .log-entry.err {
+        color: #fda4af;
+      }
+      .log-entry.ok {
+        color: #6ee7b7;
+      }
+      .log-entry.warn {
+        color: #fde68a;
+      }
+
+      .kbd-hint {
+        font-size: 11.5px;
+        color: var(--text-muted);
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      kbd {
+        font-family: var(--mono);
+        font-size: 11px;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid var(--border-hi);
+        background: var(--bg-card);
+        color: var(--text-dim);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script>
+      (() => {
+        "use strict";
+
+        const BASIC_PROGRAM_CODE = [
+          "const prog = program(function* () {",
+          "  try {",
+          '    yield* Log("Starting...");',
+          '    const raw = yield* FileRead("config.toml");',
+          '    if (!raw) yield* Cancel("empty config");',
+          "    return raw.trim();",
+          "  } catch (err) {",
+          "    return `fallback: ${err.message}`;",
+          "  } finally {",
+          '    yield* Log("cleanup in finally");',
+          "  }",
+          "});",
+          "",
+          "prog",
+          "  .handle(Log, (m) => (log(m), resume()))",
+          "  .handle(FileRead, (p) => ...)",
+          "  .handle(Cancel, (r) => cancel(`aborted: ${r}`))",
+          "  .run();",
+        ];
+        const ASYNC_PROGRAM_CODE = [
+          "const prog = program(function* () {",
+          "  try {",
+          '    const data = yield* Fetch("/api/data");',
+          "    return data;",
+          "  } finally {",
+          "    // Shielded: gets NEVER_ABORTED signal!",
+          "    yield* awaitP((sig) => flushLogs(sig));",
+          "  }",
+          "});",
+          "",
+          "await prog",
+          "  .handleAsync(Fetch, async (url, signal) => {",
+          "    const res = await fetch(url, { signal });",
+          "    return resume(await res.text());",
+          "  })",
+          "  .runAsyncWith({ signal: controller.signal });",
+        ];
+        const EFFECT_SCENARIOS = [
+          {
+            id: "happy-resume",
+            label: "1. Happy Path (yield* → resume)",
+            code: BASIC_PROGRAM_CODE,
+            steps: [
+              {
+                title: "Typestate: handlers peel effects off E one by one",
+                tag: "compile-time",
+                kind: "effect",
+                explanation:
+                  "Each .handle() returns a new immutable Program with Exclude<E, { tag }>. Only when E becomes `never` does `.run()` type-check (enforced by `this: Program<never, R, Args>`).",
+                line: 18,
+                typestate: {
+                  expr: "prog.handle(Log, ...).handle(FileRead, ...).handle(Cancel, ...)",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body (readConfig)",
+                    status: "idle",
+                    detail: "not started yet",
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "idle",
+                    detail: "sync handler",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "idle",
+                    detail: "sync handler",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "sync handler",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "running",
+                    detail: "calling it.next()",
+                    active: true,
+                  },
+                ],
+              },
+              {
+                title: 'Generator yields Log("Starting...")',
+                tag: "yield*",
+                kind: "effect",
+                explanation:
+                  'Calling `Log("Starting...")` returns an iterable Effect object `{ tag: "Log", payload: "Starting..." }`. `yield*` suspends the generator (a one-shot delimited continuation) and hands the effect to the innermost frame.',
+                line: 3,
+                typestate: {
+                  expr: "Program<never, string>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "effect",
+                  text: 'yield { tag: "Log", payload: "Starting..." }',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "suspended",
+                    detail: 'paused at yield* Log("Starting...")',
+                    active: true,
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "running",
+                    detail: 'matches tag "Log"!',
+                    active: true,
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title: "Log handler returns resume()",
+                tag: "resume",
+                kind: "resume",
+                explanation:
+                  "Frame 1 invokes the Log handler synchronously. It logs the message and returns `{ kind: 'resume', value: undefined }`. `iterate()` calls `it.next(undefined)` to wake the generator.",
+                line: 15,
+                typestate: {
+                  expr: "Program<never, string>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "down",
+                  kind: "resume",
+                  text: "it.next(undefined)",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "running",
+                    detail: "resumed after Log",
+                    active: true,
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "running",
+                    detail: 'returned { kind: "resume" }',
+                    active: true,
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title:
+                  'FileRead("config.toml") forwards past Frame 1 to Frame 2',
+                tag: "forwarding",
+                kind: "effect",
+                explanation:
+                  'Frame 1 has no handler for `"FileRead"`, so `perform()` runs `yield eff` to forward the effect outward. Frame 2 matches `"FileRead"` and intercepts it.',
+                line: 4,
+                typestate: {
+                  expr: "Program<never, string>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "effect",
+                  text: 'Frame 1 forwards → Frame 2 matches FileRead("config.toml")',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "suspended",
+                    detail: "waiting for `const raw = yield* FileRead(...)`",
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "suspended",
+                    detail: "not mine → yielded outward",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "running",
+                    detail: 'matches "FileRead"!',
+                    active: true,
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title: 'FileRead resumes with `"key = 1\\n"` → binds `raw`',
+                tag: "resume",
+                kind: "resume",
+                explanation:
+                  'Frame 2 returns `resume("key = 1\\n")`. The value travels back through Frame 1 into `it.next("key = 1\\n")`, becoming the result of `yield* FileRead(...)`!',
+                line: 4,
+                typestate: {
+                  expr: "Program<never, string>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "down",
+                  kind: "resume",
+                  text: 'resume("key = 1\\n") → raw = "key = 1\\n"',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "running",
+                    detail: 'raw = "key = 1\\n", returning raw.trim()',
+                    active: true,
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "running",
+                    detail: "passing value back in",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "running",
+                    detail: 'returned resume("key = 1\\n")',
+                    active: true,
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Normal return runs `finally` (effects still work!), driver returns",
+                tag: "done",
+                kind: "shield",
+                explanation:
+                  'Before returning `"key = 1"`, JavaScript enters `finally`, yields `Log("cleanup in finally")` which Frame 1 answers, then `step.done === true` and `.run()` returns `"key = 1"`.',
+                line: 10,
+                typestate: {
+                  expr: 'result: string = "key = 1"',
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "resume",
+                  text: 'step.done = true, value = "key = 1"',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "done",
+                    detail: 'finally ran, returned "key = 1"',
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "done",
+                    detail: 'handled "cleanup in finally"',
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "done",
+                    detail: 'returns "key = 1"',
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "early-cancel",
+            label: "2. Early cancel() + finally unwind",
+            code: BASIC_PROGRAM_CODE,
+            steps: [
+              {
+                title:
+                  'FileRead returns empty string → program yields Cancel("empty config")',
+                tag: "yield*",
+                kind: "effect",
+                explanation:
+                  'Because `raw === ""`, line 5 performs `yield* Cancel("empty config")`. Notice its resume type is `never` — the generator expects never to be resumed past this point.',
+                line: 5,
+                typestate: {
+                  expr: "Program<never, string>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string | `aborted: ${string}`",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "effect",
+                  text: 'Cancel("empty config") bubbles past Frame 1 & Frame 2 → Frame 3',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "suspended",
+                    detail: 'paused at yield* Cancel("empty config")',
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "suspended",
+                    detail: "forwarded",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "suspended",
+                    detail: "forwarded",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "running",
+                    detail: 'matches "Cancel"!',
+                    active: true,
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title: 'Cancel handler returns cancel("aborted: empty config")',
+                tag: "cancel()",
+                kind: "cancel",
+                explanation:
+                  'Frame 3 returns `{ kind: "cancel", value: "aborted: empty config" }`. In `iterate()`, `outcome.kind === "cancel"` immediately executes `return outcome.value` — jumping into Frame 3\'s `finally` block!',
+                line: 17,
+                typestate: {
+                  expr: "Return type widened by CancelOfHandler<H>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string | `aborted: ${string}`",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "down",
+                  kind: "cancel",
+                  text: "iterate() returns cancel value → enters finally → unwind(it)",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "suspended",
+                    detail: "about to receive it.return()",
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "unwinding",
+                    detail: "outer frame returning → unwinds child",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "unwinding",
+                    detail: "unwinding child",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "cancelled",
+                    detail: 'returning "aborted: empty config"',
+                    active: true,
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title:
+                  "`unwind()` calls `it.return()` — skips `catch`, enters `finally`!",
+                tag: "it.return()",
+                kind: "shield",
+                explanation:
+                  'Because `unwind()` uses `it.return(undefined)` (NOT `it.throw()`), line 7 `catch (err)` is completely skipped! Execution jumps straight to `finally` on line 10, which yields `Log("cleanup in finally")`.',
+                line: 10,
+                typestate: {
+                  expr: "Unwinding: catch SKIPPED, finally RUNS",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string | `aborted: ${string}`",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "shield",
+                  text: 'finally yields Log("cleanup in finally") → still handled by Frame 1!',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "unwinding",
+                    detail: 'inside finally: yield* Log("cleanup in finally")',
+                    active: true,
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "running",
+                    detail: "same handlers still active during unwind!",
+                    active: true,
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "unwinding",
+                    detail: "holding unwind open",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "cancelled",
+                    detail: 'holding return value "aborted: empty config"',
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title:
+                  'Cleanup finishes → `.run()` returns `"aborted: empty config"`',
+                tag: "done",
+                kind: "cancel",
+                explanation:
+                  "Frame 1 resumes the `finally` block, the generator finishes (`step.done === true`), and Frame 3's pending cancel value becomes the final return value of `.run()`.",
+                line: 18,
+                typestate: {
+                  expr: 'result = "aborted: empty config"',
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string | `aborted: ${string}`",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "cancel",
+                  text: 'returns "aborted: empty config"',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "done",
+                    detail: "finally completed",
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "done",
+                    detail: "returned cancel value",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "done",
+                    detail: 'returns "aborted: empty config"',
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "handler-throw",
+            label: "3. Handler Throws → it.throw()",
+            code: BASIC_PROGRAM_CODE,
+            steps: [
+              {
+                title: 'FileRead handler throws `Error("ENOENT")`',
+                tag: "throw",
+                kind: "error",
+                explanation:
+                  'Inside `perform()`, the handler call is wrapped in `try { ctl = entry.fn(eff.payload) } catch (err) { return { kind: "throw", value: err } }`.',
+                line: 16,
+                typestate: {
+                  expr: "Program<never, string>",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "down",
+                  kind: "error",
+                  text: 'perform() catches ENOENT → returns { kind: "throw", value: err }',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "suspended",
+                    detail: 'paused at yield* FileRead("config.toml")',
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "suspended",
+                    detail: "forwarded",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "aborted",
+                    detail: 'threw Error("ENOENT")',
+                    active: true,
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title:
+                  "`it.throw(err)` injects the error right at `yield* FileRead(...)`",
+                tag: "it.throw()",
+                kind: "error",
+                explanation:
+                  "Unlike `cancel()`, a thrown error is sent into the generator via `it.throw(err)`. The generator's own `try / catch` block on line 7 catches it and recovers!",
+                line: 8,
+                typestate: {
+                  expr: "Program recovered via try/catch",
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                flow: {
+                  direction: "down",
+                  kind: "error",
+                  text: 'it.throw(ENOENT) → caught at line 7 → returns "fallback: ENOENT"',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "running",
+                    detail: 'in catch(err): returning "fallback: ENOENT"',
+                    active: true,
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "running",
+                    detail: "passing error into generator",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "running",
+                    detail: "converted throw into Outcome",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "idle",
+                    detail: "waiting",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Finally runs, then `.run()` returns the recovered fallback value",
+                tag: "done",
+                kind: "resume",
+                explanation:
+                  'Because the generator caught the error, `finally` runs normally, `Log("cleanup in finally")` is handled, and `.run()` returns `"fallback: ENOENT"`.',
+                line: 10,
+                typestate: {
+                  expr: 'result = "fallback: ENOENT"',
+                  remaining: [],
+                  handled: ["Log", "FileRead", "Cancel"],
+                  returnType: "string",
+                  runnableWith: ".run()",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "done",
+                    detail: 'returned "fallback: ENOENT"',
+                  },
+                  {
+                    id: "h-log",
+                    name: "Frame 1: .handle(Log)",
+                    status: "done",
+                    detail: "handled finally Log",
+                  },
+                  {
+                    id: "h-fs",
+                    name: "Frame 2: .handle(FileRead)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "h-can",
+                    name: "Frame 3: .handle(Cancel)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .run()",
+                    status: "done",
+                    detail: 'returns "fallback: ENOENT"',
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "async-shielded",
+            label: "4. handleAsync + Shielded Cleanup",
+            code: ASYNC_PROGRAM_CODE,
+            steps: [
+              {
+                title:
+                  "`.handleAsync(Fetch)` replaces `Fetch` with `AwaitEffect`",
+                tag: "lazy thunk",
+                kind: "effect",
+                explanation:
+                  "Generators are always synchronous. `.handleAsync()` strips `Fetch` from `E` and adds `AwaitEffect` (`eff/Await`). Calling `.run()` is now a compile error — you must use `.runAsync()` or `.runAsyncWith()`.",
+                line: 12,
+                typestate: {
+                  expr: "prog.handleAsync(Fetch, ...)",
+                  remaining: ["eff/Await"],
+                  handled: ["Fetch"],
+                  returnType: "Promise<string>",
+                  runnableWith: ".runAsync() / .runAsyncWith()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "effect",
+                  text: 'yield* Fetch("/api/data") → wrapped as awaitP((sig) => fn(url, sig))',
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "suspended",
+                    detail: 'paused at yield* Fetch("/api/data")',
+                  },
+                  {
+                    id: "h-fetch",
+                    name: "Frame: .handleAsync(Fetch)",
+                    status: "suspended",
+                    detail: "yielded lazy Await thunk upward",
+                    active: true,
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .runAsyncWith({ signal })",
+                    status: "running",
+                    detail: "calls settleOrAbort(thunk, runSignal)",
+                    active: true,
+                  },
+                ],
+              },
+              {
+                title:
+                  "`settleOrAbort()` races the thunk against `runSignal` — Abort wins!",
+                tag: "abort",
+                kind: "error",
+                explanation:
+                  "`controller.abort('timeout')` fires while `fetch()` is still pending. `settleOrAbort` resolves `{ kind: 'aborted' }`, drops the wait immediately (and swallows any late rejection so there's no unhandled rejection), and sets `stopped = { error: CancelledError }`.",
+                line: 16,
+                typestate: {
+                  expr: "stopped = { error: CancelledError('timeout') }",
+                  remaining: ["eff/Await"],
+                  handled: ["Fetch"],
+                  returnType: "Promise<string>",
+                  runnableWith: ".runAsync() / .runAsyncWith()",
+                },
+                flow: {
+                  direction: "down",
+                  kind: "error",
+                  text: "driver calls stop(CancelledError) → it.return(undefined)",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "unwinding",
+                    detail: "entering finally block",
+                    active: true,
+                  },
+                  {
+                    id: "h-fetch",
+                    name: "Frame: .handleAsync(Fetch)",
+                    status: "aborted",
+                    detail: "in-flight fetch received aborted signal",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .runAsyncWith",
+                    status: "unwinding",
+                    detail: "stopped != undefined → SHIELD UP!",
+                    active: true,
+                  },
+                ],
+              },
+              {
+                title:
+                  "Shielded cleanup: `finally`'s `awaitP` gets `NEVER_ABORTED`!",
+                tag: "SHIELDED",
+                kind: "shield",
+                explanation:
+                  "Look at `src/effect.ts:495`: `settleOrAbort(thunk, stopped ? NEVER_ABORTED : signal)`. Because the driver itself initiated `it.return()`, the shield is automatically up — `flushLogs(sig)` is NOT raced against the aborted signal and runs to completion!",
+                line: 7,
+                typestate: {
+                  expr: "settleOrAbort(flushLogs, NEVER_ABORTED)",
+                  remaining: ["eff/Await"],
+                  handled: ["Fetch"],
+                  returnType: "Promise<string>",
+                  runnableWith: ".runAsync() / .runAsyncWith()",
+                },
+                flow: {
+                  direction: "up",
+                  kind: "shield",
+                  text: "flushLogs(NEVER_ABORTED) → runs to end, never aborted",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "unwinding",
+                    detail: "finally: awaiting flushLogs(sig)",
+                    active: true,
+                  },
+                  {
+                    id: "h-fetch",
+                    name: "Frame: .handleAsync(Fetch)",
+                    status: "unwinding",
+                    detail: "forwards Await upward",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .runAsyncWith",
+                    status: "unwinding",
+                    detail: "awaiting flushLogs with NEVER_ABORTED",
+                    active: true,
+                  },
+                ],
+              },
+              {
+                title: "Cleanup done → promise rejects with `CancelledError`",
+                tag: "rejected",
+                kind: "error",
+                explanation:
+                  "Once `step.done` is true, line 500 checks `if (stopped) throw stopped.error`. If `flushLogs` had thrown an error during unwind, `advance()` would wrap both into `new SuppressedError(cleanupErr, CancelledError)`.",
+                line: 16,
+                typestate: {
+                  expr: "Promise rejects → CancelledError('timeout')",
+                  remaining: ["eff/Await"],
+                  handled: ["Fetch"],
+                  returnType: "Promise<string>",
+                  runnableWith: ".runAsync() / .runAsyncWith()",
+                },
+                frames: [
+                  {
+                    id: "gen",
+                    name: "Generator body",
+                    status: "done",
+                    detail: "flushLogs succeeded",
+                  },
+                  {
+                    id: "h-fetch",
+                    name: "Frame: .handleAsync(Fetch)",
+                    status: "done",
+                    detail: "done",
+                  },
+                  {
+                    id: "drv",
+                    name: "Driver: .runAsyncWith",
+                    status: "aborted",
+                    detail: "throws CancelledError",
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          },
+        ];
+        const GRACEFUL_CODE = [
+          'const pipeline = scoped("pipeline", function* () {',
+          "  const queue = new Channel<number>(4);",
+          '  const consumer = yield* spawn("consumer", consume(queue));',
+          "  yield* defer(() => consumer.settled); // 3. drain queue",
+          "  yield* use(queue);                    // 2. close queue",
+          '  yield* spawn("producer", produce(queue)); // 1. stop producer',
+          "  yield* awaitP((sig) => sleep(50, sig));",
+          "}); // ← LIFO unwind starts here!",
+        ];
+        const BROKEN_CODE = [
+          'const broken = scoped("pipeline", function* () {',
+          "  const queue = new Channel<number>(4);",
+          '  yield* spawn("producer", produce(queue)); // 3. stopped LAST!',
+          "  yield* use(queue);                        // 2. closed 2nd",
+          '  yield* spawn("consumer", consume(queue)); // 1. killed FIRST!',
+          "  yield* awaitP((sig) => sleep(50, sig));",
+          "}); // ← LIFO unwind kills consumer while buffer still has items!",
+        ];
+        const PIPELINE_SCENARIOS = [
+          {
+            id: "graceful",
+            label: "Graceful LIFO Order (0 items lost)",
+            code: GRACEFUL_CODE,
+            steps: [
+              {
+                title: "Register [0] consumer & [1] defer(consumer.settled)",
+                tag: "push LIFO",
+                kind: "scope",
+                explanation:
+                  "Consumer is pushed FIRST onto `AsyncDisposableStack`, followed by `defer(() => consumer.settled)`. Because disposal pops in reverse order (LIFO), these will be reached LAST.",
+                line: 4,
+                producerState: "idle",
+                producerNote: "not spawned yet",
+                consumerState: "running",
+                consumerNote: "waiting on queue.take()",
+                channelClosed: false,
+                buffer: [],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "s0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "registered",
+                    note: "cancels & awaits consumer",
+                  },
+                  {
+                    id: "s1",
+                    idx: 1,
+                    kind: "defer",
+                    label: "defer(() => consumer.settled)",
+                    state: "registered",
+                    note: "waits without cancelling!",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Register [2] use(queue) & [3] producer — Pipeline running!",
+                tag: "running",
+                kind: "resume",
+                explanation:
+                  "Queue and producer are pushed on top. Producer fills the bounded Channel (backpressure at capacity 4) while consumer slowly takes items.",
+                line: 7,
+                producerState: "running",
+                producerNote: "sending #0, #1, #2, #3, #4...",
+                consumerState: "running",
+                consumerNote: "processed #0, #1",
+                channelClosed: false,
+                buffer: [{ val: 2 }, { val: 3 }, { val: 4 }, { val: 5 }],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "s0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "registered",
+                    note: "bottom of stack",
+                  },
+                  {
+                    id: "s1",
+                    idx: 1,
+                    kind: "defer",
+                    label: "defer(() => consumer.settled)",
+                    state: "registered",
+                    note: "step 3 on exit",
+                  },
+                  {
+                    id: "s2",
+                    idx: 2,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "registered",
+                    note: "step 2: queue.close()",
+                  },
+                  {
+                    id: "s3",
+                    idx: 3,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "registered",
+                    note: "top of stack (step 1)",
+                  },
+                ],
+              },
+              {
+                title: "Body returns → Unwind pops [3] producer FIRST",
+                tag: "LIFO pop #1",
+                kind: "cancel",
+                explanation:
+                  "Scope enters `#unwind()` (`closing = true`). It pops entry [3]: cancels ONLY producer's task signal and awaits `producer.settled`. Notice consumer is untouched and keeps running!",
+                line: 8,
+                producerState: "stopped",
+                producerNote: "signal aborted → finally logged → settled",
+                consumerState: "running",
+                consumerNote: "still running! took #2",
+                channelClosed: false,
+                buffer: [{ val: 3 }, { val: 4 }, { val: 5 }],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "s0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "registered",
+                    note: "not reached yet → alive!",
+                  },
+                  {
+                    id: "s1",
+                    idx: 1,
+                    kind: "defer",
+                    label: "defer(() => consumer.settled)",
+                    state: "registered",
+                    note: "waiting",
+                  },
+                  {
+                    id: "s2",
+                    idx: 2,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "registered",
+                    note: "waiting",
+                  },
+                  {
+                    id: "s3",
+                    idx: 3,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "active",
+                    note: "disposing: cancel + await settled",
+                  },
+                ],
+              },
+              {
+                title: "Unwind pops [2] use(queue) → calls `queue.close()`",
+                tag: "LIFO pop #2",
+                kind: "scope",
+                explanation:
+                  "`Channel[Symbol.dispose]()` calls `close()`. No new sends can enter, but buffered items [#3, #4, #5] remain readable by the consumer!",
+                line: 5,
+                producerState: "stopped",
+                producerNote: "stopped",
+                consumerState: "draining",
+                consumerNote: "reading remaining buffer...",
+                channelClosed: true,
+                buffer: [{ val: 3 }, { val: 4 }, { val: 5 }],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "s0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "registered",
+                    note: "still alive!",
+                  },
+                  {
+                    id: "s1",
+                    idx: 1,
+                    kind: "defer",
+                    label: "defer(() => consumer.settled)",
+                    state: "registered",
+                    note: "next up",
+                  },
+                  {
+                    id: "s2",
+                    idx: 2,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "active",
+                    note: "queue.close() called",
+                  },
+                  {
+                    id: "s3",
+                    idx: 3,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "disposed",
+                    note: "stopped",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Unwind pops [1] defer(consumer.settled) → consumer drains buffer!",
+                tag: "LIFO pop #3",
+                kind: "shield",
+                explanation:
+                  "Because `defer` sits ABOVE `spawn(consumer)`, the unwind pauses here waiting for `consumer.settled` WITHOUT cancelling consumer! Consumer takes #3, #4, #5, then receives `CLOSED` and returns cleanly.",
+                line: 4,
+                producerState: "stopped",
+                producerNote: "stopped",
+                consumerState: "draining",
+                consumerNote: "drained #3, #4, #5 → saw CLOSED → returning!",
+                channelClosed: true,
+                buffer: [],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "s0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "registered",
+                    note: "finishing naturally",
+                  },
+                  {
+                    id: "s1",
+                    idx: 1,
+                    kind: "defer",
+                    label: "defer(() => consumer.settled)",
+                    state: "active",
+                    note: "awaiting drain...",
+                  },
+                  {
+                    id: "s2",
+                    idx: 2,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "disposed",
+                    note: "closed",
+                  },
+                  {
+                    id: "s3",
+                    idx: 3,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "disposed",
+                    note: "stopped",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Unwind pops [0] spawn(consumer) → already settled! 0 items lost",
+                tag: "complete",
+                kind: "resume",
+                explanation:
+                  "When unwind reaches entry [0], `running` was already cleared to `undefined` when consumer resolved, so `running?.[Symbol.asyncDispose]()` is a no-op. Every accepted item was processed in order!",
+                line: 3,
+                producerState: "stopped",
+                producerNote: "sent 6 items",
+                consumerState: "stopped",
+                consumerNote: "received 6 items (0 lost!)",
+                channelClosed: true,
+                buffer: [],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "s0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "disposed",
+                    note: "already settled (no-op)",
+                  },
+                  {
+                    id: "s1",
+                    idx: 1,
+                    kind: "defer",
+                    label: "defer(() => consumer.settled)",
+                    state: "disposed",
+                    note: "done",
+                  },
+                  {
+                    id: "s2",
+                    idx: 2,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "disposed",
+                    note: "closed",
+                  },
+                  {
+                    id: "s3",
+                    idx: 3,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "disposed",
+                    note: "stopped",
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "broken",
+            label: "Broken Order (Why LIFO order matters!)",
+            code: BROKEN_CODE,
+            steps: [
+              {
+                title: "Misordered stack: producer on bottom, consumer on TOP",
+                tag: "running",
+                kind: "effect",
+                explanation:
+                  "Here `producer` was spawned first, then `use(queue)`, then `consumer` last. Everything looks fine while running — the buffer has items #2, #3, #4, #5.",
+                line: 6,
+                producerState: "running",
+                producerNote: "sending items...",
+                consumerState: "running",
+                consumerNote: "processed #0, #1",
+                channelClosed: false,
+                buffer: [{ val: 2 }, { val: 3 }, { val: 4 }, { val: 5 }],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "b0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "registered",
+                    note: "bottom (stopped LAST)",
+                  },
+                  {
+                    id: "b1",
+                    idx: 1,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "registered",
+                    note: "middle",
+                  },
+                  {
+                    id: "b2",
+                    idx: 2,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "registered",
+                    note: "TOP (killed FIRST!)",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Body returns → Unwind pops [2] consumer FIRST and cancels it!",
+                tag: "data loss!",
+                kind: "error",
+                explanation:
+                  "LIFO pops the top entry first: `consumer` is immediately cancelled via `task.cancel()`, rejecting its `result` with `CancelledError` while items #2–#5 are still sitting in the buffer!",
+                line: 5,
+                producerState: "running",
+                producerNote: "still trying to send!",
+                consumerState: "aborted",
+                consumerNote: "CANCELLED while 4 items still buffered!",
+                channelClosed: false,
+                buffer: [
+                  { val: 2, stranded: true },
+                  { val: 3, stranded: true },
+                  { val: 4, stranded: true },
+                  { val: 5, stranded: true },
+                ],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "b0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "registered",
+                    note: "still running!",
+                  },
+                  {
+                    id: "b1",
+                    idx: 1,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "registered",
+                    note: "still open",
+                  },
+                  {
+                    id: "b2",
+                    idx: 2,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "failed",
+                    note: "cancelled prematurely!",
+                  },
+                ],
+              },
+              {
+                title:
+                  "Queue closes & producer stops — 4 accepted items stranded!",
+                tag: "4 lost",
+                kind: "error",
+                explanation:
+                  "Entries [1] and [0] then unwind cleanly, leaving 4 accepted items unread in the closed channel. That's why registration order = reverse shutdown order is the key invariant of `Scope`.",
+                line: 7,
+                producerState: "stopped",
+                producerNote: "sent 6 items",
+                consumerState: "aborted",
+                consumerNote: "only processed 2 → 4 lost!",
+                channelClosed: true,
+                buffer: [
+                  { val: 2, stranded: true },
+                  { val: 3, stranded: true },
+                  { val: 4, stranded: true },
+                  { val: 5, stranded: true },
+                ],
+                capacity: 4,
+                stack: [
+                  {
+                    id: "b0",
+                    idx: 0,
+                    kind: "task",
+                    label: 'spawn("producer")',
+                    state: "disposed",
+                    note: "stopped last",
+                  },
+                  {
+                    id: "b1",
+                    idx: 1,
+                    kind: "resource",
+                    label: "use(queue)",
+                    state: "disposed",
+                    note: "closed with 4 items left",
+                  },
+                  {
+                    id: "b2",
+                    idx: 2,
+                    kind: "task",
+                    label: 'spawn("consumer")',
+                    state: "disposed",
+                    note: "killed first",
+                  },
+                ],
+              },
+            ],
+          },
+        ];
+        const SCOPED_FAILFAST_CODE = [
+          'const prog = scoped("workers", function* () {',
+          '  yield* spawn("worker-a", waitForever);',
+          '  yield* spawn("worker-b", failAfter20ms);',
+          "  yield* defer(() => releasePool());",
+          "  try {",
+          "    yield* awaitP((sig) => sleep(500, sig));",
+          "  } finally {",
+          "    yield* awaitP((sig) => flushMetrics(sig)); // shielded!",
+          "  }",
+          "}).handle(Log, logHandler);",
+        ];
+        const SCOPED_CROSS_CANCEL_CODE = [
+          'const request = scoped("request", function* () {',
+          '  yield* spawn("poller", pollLoop);',
+          '  yield* spawn("apiWorker", program(function* () {',
+          "    try {",
+          '      yield* Auth("expired"); // handled by outer frame!',
+          "    } catch (e) { /* SKIPPED on cancelToFrame */ }",
+          '    finally { yield* Log("apiWorker finally"); }',
+          "  }));",
+          "  yield* awaitP((sig) => sleep(500, sig));",
+          "});",
+          "",
+          "program(function* () { return yield* request; })",
+          "  .handle(Auth, (tok) => cancel(`401: ${tok}`))",
+          "  .handle(Log, (m) => (log(m), resume()))",
+          "  .runAsync();",
+        ];
+        const SCOPED_SCENARIOS = [
+          {
+            id: "capture-and-run",
+            label: "1. captureHandlers() & Signal Tree Setup",
+            code: SCOPED_FAILFAST_CODE,
+            steps: [
+              {
+                title: "`scoped()` calls `yield* captureHandlers()` on entry",
+                tag: "eff/CaptureHandlers",
+                kind: "effect",
+                explanation:
+                  "Every enclosing `Program.perform` adds its handlers (with its unique `frame` symbol, innermost wins) into a Map. `scoped()` filters out `eff/Await` and outer `eff/scope/*` so nested scopes don't leak internal handlers.",
+                line: 1,
+                env: [
+                  { tag: "Log", owner: "outer frame #1", state: "captured" },
+                  { tag: "eff/Await", owner: "driver", state: "filtered" },
+                  {
+                    tag: "eff/scope/*",
+                    owner: "outer scope",
+                    state: "filtered",
+                  },
+                ],
+                signals: [
+                  {
+                    name: "runSignal (from currentSignal())",
+                    indent: 0,
+                    state: "active",
+                    detail: "aborted = false",
+                  },
+                  {
+                    name: 'scope.signal ("workers")',
+                    indent: 1,
+                    state: "active",
+                    detail: "linked via onAbort(runSignal)",
+                  },
+                  {
+                    name: "interruptSignal = any([runSignal, scope.signal])",
+                    indent: 1,
+                    state: "active",
+                    detail: "used by body's awaitHandler",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "outer",
+                    name: "Outer: .handle(Log)",
+                    status: "running",
+                    detail: "contributed { Log, frame: #1 }",
+                    active: true,
+                  },
+                  {
+                    id: "scoped",
+                    name: 'scoped("workers")',
+                    status: "running",
+                    detail: "built HandlerEnv + Scope",
+                    active: true,
+                  },
+                  {
+                    id: "body",
+                    name: "bodyProg (withHandlerEnv + scopeHandlers)",
+                    status: "idle",
+                    detail: "wrapped by awaitHandler",
+                  },
+                ],
+                flow: {
+                  direction: "up",
+                  kind: "effect",
+                  text: "captureHandlers() collects outer handlers into HandlerEnv",
+                },
+              },
+              {
+                title:
+                  "`spawn()` gives each task its own driver + shared `HandlerEnv`",
+                tag: "runTask()",
+                kind: "scope",
+                explanation:
+                  "`runTask()` wraps each spawned program in `catchExternalCancel(withHandlerEnv(withScope, env))` and runs it with `.runAsyncWith({ signal: task.signal })`. A task's own `.handle()` still runs first; unhandled effects fall back to `env`!",
+                line: 3,
+                env: [
+                  {
+                    tag: "Log",
+                    owner: "inherited from frame #1",
+                    state: "captured",
+                  },
+                  {
+                    tag: "eff/scope/*",
+                    owner: 'this scope ("workers")',
+                    state: "local",
+                  },
+                ],
+                signals: [
+                  {
+                    name: "runSignal",
+                    indent: 0,
+                    state: "active",
+                    detail: "aborted = false",
+                  },
+                  {
+                    name: 'scope.signal ("workers")',
+                    indent: 1,
+                    state: "active",
+                    detail: "aborted = false",
+                  },
+                  {
+                    name: "worker-a.signal = any([scope.signal, a.#ctrl])",
+                    indent: 2,
+                    state: "active",
+                    detail: "aborted = false",
+                  },
+                  {
+                    name: "worker-b.signal = any([scope.signal, b.#ctrl])",
+                    indent: 2,
+                    state: "active",
+                    detail: "aborted = false",
+                  },
+                  {
+                    name: "body interruptSignal",
+                    indent: 1,
+                    state: "active",
+                    detail: "racing body awaitP(500ms)",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "outer",
+                    name: "Outer: .handle(Log)",
+                    status: "running",
+                    detail: "shared by body + worker-a + worker-b",
+                  },
+                  {
+                    id: "body",
+                    name: "Body (via awaitHandler)",
+                    status: "suspended",
+                    detail: "awaiting sleep(500, interruptSignal)",
+                  },
+                  {
+                    id: "ta",
+                    name: "Task: worker-a",
+                    status: "running",
+                    detail: "own runAsyncWith({ signal: a.signal })",
+                    active: true,
+                  },
+                  {
+                    id: "tb",
+                    name: "Task: worker-b",
+                    status: "running",
+                    detail: "own runAsyncWith({ signal: b.signal })",
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "fail-fast",
+            label: "2. Fail-Fast Task Error & Body Interruption",
+            code: SCOPED_FAILFAST_CODE,
+            steps: [
+              {
+                title:
+                  'worker-b throws `Error("DB lost")` → `scope.#fail()` broadcasts abort!',
+                tag: "fail-fast",
+                kind: "error",
+                explanation:
+                  "Because `worker-b` rejected with a real error (not `CancelledError` while aborted), `scope.#fail(err)` records `#failure = { error }` and immediately calls `scope.cancel(err)`. Every derived signal aborts synchronously in the same tick!",
+                line: 3,
+                env: [{ tag: "Log", owner: "frame #1", state: "captured" }],
+                signals: [
+                  {
+                    name: "runSignal",
+                    indent: 0,
+                    state: "active",
+                    detail: "still un-aborted",
+                  },
+                  {
+                    name: 'scope.signal ("workers")',
+                    indent: 1,
+                    state: "aborted",
+                    detail: 'ABORTED (reason: Error("DB lost"))',
+                  },
+                  {
+                    name: "worker-a.signal",
+                    indent: 2,
+                    state: "aborted",
+                    detail: "ABORTED immediately!",
+                  },
+                  {
+                    name: "worker-b.signal",
+                    indent: 2,
+                    state: "aborted",
+                    detail: "rejected with DB lost",
+                  },
+                  {
+                    name: "body interruptSignal",
+                    indent: 1,
+                    state: "aborted",
+                    detail: "ABORTED immediately!",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "body",
+                    name: "Body awaitHandler",
+                    status: "aborted",
+                    detail: "settleOrAbort saw aborted → cancel(INTERRUPTED)",
+                    active: true,
+                  },
+                  {
+                    id: "ta",
+                    name: "Task: worker-a",
+                    status: "aborted",
+                    detail: "sleep(500) aborted → unwinding",
+                  },
+                  {
+                    id: "tb",
+                    name: "Task: worker-b",
+                    status: "aborted",
+                    detail: 'threw Error("DB lost")',
+                    active: true,
+                  },
+                ],
+                flow: {
+                  direction: "up",
+                  kind: "error",
+                  text: "worker-b rejects → scope.#fail() → aborts scope.signal → body & worker-a stop",
+                },
+              },
+              {
+                title:
+                  "Body's `awaitHandler` cancels body with `INTERRUPTED` → `finally` runs SHIELDED",
+                tag: "SHIELDED",
+                kind: "shield",
+                explanation:
+                  "`awaitHandler` sets `interrupted = true` and returns `cancel(INTERRUPTED)`. Body jumps to `finally` on line 8. When `flushMetrics` yields `Await`, `awaitHandler` sees `interrupted === true` and passes `SHIELDED` (`NEVER_ABORTED`) so cleanup completes!",
+                line: 8,
+                env: [{ tag: "Log", owner: "frame #1", state: "captured" }],
+                signals: [
+                  {
+                    name: 'scope.signal ("workers")',
+                    indent: 1,
+                    state: "aborted",
+                    detail: "aborted",
+                  },
+                  {
+                    name: "body finally awaitP",
+                    indent: 2,
+                    state: "shielded",
+                    detail: "SHIELDED (never aborts)",
+                  },
+                  {
+                    name: "worker-a finally",
+                    indent: 2,
+                    state: "shielded",
+                    detail: "NEVER_ABORTED",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "body",
+                    name: "Body finally",
+                    status: "unwinding",
+                    detail: "flushMetrics(SHIELDED) running to completion",
+                    active: true,
+                  },
+                  {
+                    id: "ta",
+                    name: "Task: worker-a",
+                    status: "unwinding",
+                    detail: "unwinding",
+                  },
+                  {
+                    id: "scoped",
+                    name: 'scoped("workers") finally',
+                    status: "idle",
+                    detail: "will call disposeShielded(scope) next",
+                  },
+                ],
+                flow: {
+                  direction: "down",
+                  kind: "shield",
+                  text: "interrupted = true → flushMetrics receives SHIELDED signal",
+                },
+              },
+              {
+                title:
+                  "`disposeShielded(scope)` unwinds LIFO stack & rethrows `Error('DB lost')`",
+                tag: "task error wins",
+                kind: "error",
+                explanation:
+                  "`scoped`'s `finally` calls `disposeShielded(scope)`: runs `defer(releasePool)`, awaits `worker-a.settled`, then `scope[Symbol.asyncDispose]()` rethrows `Error('DB lost')` (replacing `interruptedError`). If `releasePool` also threw, it wraps both in `SuppressedError`.",
+                line: 4,
+                env: [{ tag: "Log", owner: "frame #1", state: "captured" }],
+                signals: [
+                  {
+                    name: 'scope.signal ("workers")',
+                    indent: 1,
+                    state: "aborted",
+                    detail: "disposed",
+                  },
+                  {
+                    name: "disposeShielded(scope)",
+                    indent: 1,
+                    state: "shielded",
+                    detail: "shielded against outer cancel too!",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "body",
+                    name: "Body",
+                    status: "done",
+                    detail: "interruptedError replaced by task error",
+                  },
+                  {
+                    id: "ta",
+                    name: "Task: worker-a",
+                    status: "done",
+                    detail: "settled (CancelledError ignored by scope)",
+                  },
+                  {
+                    id: "scoped",
+                    name: 'scoped("workers")',
+                    status: "aborted",
+                    detail: 'rethrows Error("DB lost")',
+                    active: true,
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            id: "cross-task-cancel",
+            label: "3. Cross-Task cancel(value) Routing (CancelToFrame)",
+            code: SCOPED_CROSS_CANCEL_CODE,
+            steps: [
+              {
+                title:
+                  'Task `apiWorker` yields `Auth("expired")` → hits inherited outer handler',
+                tag: "inherited env",
+                kind: "effect",
+                explanation:
+                  "`apiWorker` has no local `Auth` handler, so `perform()` looks up `this.inherited.get('Auth')`, finding `{ entry: authHandler, frame: outerFrame }`. The handler returns `cancel('401: expired')`!",
+                line: 5,
+                env: [
+                  {
+                    tag: "Auth",
+                    owner: "outerFrame (symbol)",
+                    state: "captured",
+                  },
+                  {
+                    tag: "Log",
+                    owner: "outerFrame (symbol)",
+                    state: "captured",
+                  },
+                ],
+                signals: [
+                  {
+                    name: 'scope.signal ("request")',
+                    indent: 0,
+                    state: "active",
+                    detail: "aborted = false",
+                  },
+                  {
+                    name: "poller.signal",
+                    indent: 1,
+                    state: "active",
+                    detail: "waiting on sleep(500)",
+                  },
+                  {
+                    name: "apiWorker.signal",
+                    indent: 1,
+                    state: "active",
+                    detail: "inside Auth handler",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "outer",
+                    name: "Outer Frame (frame = #auth)",
+                    status: "suspended",
+                    detail: ".handle(Auth, () => cancel('401'))",
+                    active: true,
+                  },
+                  {
+                    id: "scoped",
+                    name: 'scoped("request")',
+                    status: "suspended",
+                    detail: "body sleeping",
+                  },
+                  {
+                    id: "api",
+                    name: "Task: apiWorker",
+                    status: "running",
+                    detail: "bound handler returned cancel('401')!",
+                    active: true,
+                  },
+                  {
+                    id: "poll",
+                    name: "Task: poller",
+                    status: "running",
+                    detail: "polling",
+                  },
+                ],
+                flow: {
+                  direction: "up",
+                  kind: "cancel",
+                  text: "perform() sees `bound` → yield* cancelToFrame(#auth, '401: expired')",
+                },
+              },
+              {
+                title:
+                  "`catchExternalCancel` catches it in task (skips `catch`, runs `finally`!)",
+                tag: "CancelToFrame",
+                kind: "cancel",
+                explanation:
+                  "Inside `apiWorker`, `eff/CancelFrame` bubbles to `catchExternalCancel` at the root of `runTask()`. That handler calls `cancel(new CancelToFrame(#auth, '401'))` — so `apiWorker`'s `catch` on line 6 is SKIPPED, its `finally` on line 7 RUNS, and `runTask` rethrows the `CancelToFrame` box into `scope`!",
+                line: 7,
+                env: [
+                  {
+                    tag: "Auth",
+                    owner: "outerFrame (#auth)",
+                    state: "captured",
+                  },
+                  {
+                    tag: "Log",
+                    owner: "outerFrame (#auth)",
+                    state: "captured",
+                  },
+                ],
+                signals: [
+                  {
+                    name: 'scope.signal ("request")',
+                    indent: 0,
+                    state: "aborted",
+                    detail: "ABORTED by CancelToFrame box!",
+                  },
+                  {
+                    name: "poller.signal",
+                    indent: 1,
+                    state: "aborted",
+                    detail: "aborted → unwinding",
+                  },
+                  {
+                    name: "apiWorker.signal",
+                    indent: 1,
+                    state: "shielded",
+                    detail: "finally ran Log, catch skipped!",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "outer",
+                    name: "Outer Frame (frame = #auth)",
+                    status: "suspended",
+                    detail: "waiting for cancel",
+                  },
+                  {
+                    id: "scoped",
+                    name: 'scoped("request")',
+                    status: "unwinding",
+                    detail: "interrupting body + disposing scope",
+                    active: true,
+                  },
+                  {
+                    id: "api",
+                    name: "Task: apiWorker",
+                    status: "cancelled",
+                    detail: "rethrows CancelToFrame(#auth, '401')",
+                    active: true,
+                  },
+                  {
+                    id: "poll",
+                    name: "Task: poller",
+                    status: "unwinding",
+                    detail: "aborted & cleaning up",
+                  },
+                ],
+                flow: {
+                  direction: "up",
+                  kind: "cancel",
+                  text: "runTask rejects with CancelToFrame → scope.#fail() unwinds all siblings",
+                },
+              },
+              {
+                title:
+                  "`scoped`'s `finally` forwards `cancelToFrame(#auth, '401')` to Outer Frame!",
+                tag: "routed cleanly",
+                kind: "resume",
+                explanation:
+                  "After `disposeShielded(scope)` finishes unwinding `poller` and resources, `scoped` checks `if (err instanceof CancelToFrame)` and executes `yield* cancelToFrame(err.frame, err.value)`. Outer Frame sees `req.frame === frame`, matches it, and `.runAsync()` resolves cleanly with `'401: expired'`!",
+                line: 13,
+                env: [
+                  {
+                    tag: "Auth",
+                    owner: "outerFrame (#auth) ✓ MATCH",
+                    state: "captured",
+                  },
+                ],
+                signals: [
+                  {
+                    name: 'scope.signal ("request")',
+                    indent: 0,
+                    state: "aborted",
+                    detail: "fully unwound",
+                  },
+                  {
+                    name: "poller.signal",
+                    indent: 1,
+                    state: "aborted",
+                    detail: "settled",
+                  },
+                  {
+                    name: "apiWorker.signal",
+                    indent: 1,
+                    state: "aborted",
+                    detail: "settled",
+                  },
+                ],
+                frames: [
+                  {
+                    id: "outer",
+                    name: "Outer Frame (frame = #auth)",
+                    status: "done",
+                    detail: 'req.frame === frame → resolves "401: expired"!',
+                    active: true,
+                  },
+                  {
+                    id: "scoped",
+                    name: 'scoped("request")',
+                    status: "done",
+                    detail: "forwarded cancelToFrame after full unwind",
+                  },
+                  {
+                    id: "api",
+                    name: "Task: apiWorker",
+                    status: "done",
+                    detail: "settled",
+                  },
+                  {
+                    id: "poll",
+                    name: "Task: poller",
+                    status: "done",
+                    detail: "settled",
+                  },
+                ],
+                flow: {
+                  direction: "up",
+                  kind: "resume",
+                  text: 'Outer .runAsync() resolves cleanly with "401: expired" (no exception!)',
+                },
+              },
+            ],
+          },
+        ];
+
+        const state = {
+          tab: "effects",
+          effectScenarioIdx: 0,
+          effectStep: 0,
+          scopeSubMode: "pipeline",
+          pipelineScenarioIdx: 0,
+          pipelineStep: 0,
+          sandboxEntries: [
+            { id: 1, kind: "task", name: "consumer", status: "running" },
+            {
+              id: 2,
+              kind: "defer",
+              name: "await consumer.settled",
+              status: "running",
+            },
+            { id: 3, kind: "resource", name: "Channel(4)", status: "running" },
+            { id: 4, kind: "task", name: "producer", status: "running" },
+          ],
+          sandboxNextId: 5,
+          sandboxClosing: false,
+          sandboxAborted: false,
+          sandboxFailure: null,
+          sandboxLogs: [
+            {
+              text: 'Scope("demo") opened with 4 entries. Try pushing more, failing a task, or exiting the block.',
+              tone: "normal",
+            },
+          ],
+          sandboxTimer: null,
+          scopedScenarioIdx: 0,
+          scopedStep: 0,
+          playing: false,
+          playTimer: null,
+        };
+        function esc(s) {
+          return s
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;");
+        }
+        function stopPlayback() {
+          state.playing = false;
+          if (state.playTimer !== null) {
+            window.clearInterval(state.playTimer);
+            state.playTimer = null;
+          }
+        }
+        function currentStepBounds() {
+          if (state.tab === "effects") {
+            const sc = EFFECT_SCENARIOS[state.effectScenarioIdx];
+            return {
+              cur: state.effectStep,
+              max: sc.steps.length - 1,
+              set: (n) => {
+                state.effectStep = Math.max(
+                  0,
+                  Math.min(sc.steps.length - 1, n),
+                );
+              },
+            };
+          }
+          if (state.tab === "scope" && state.scopeSubMode === "pipeline") {
+            const sc = PIPELINE_SCENARIOS[state.pipelineScenarioIdx];
+            return {
+              cur: state.pipelineStep,
+              max: sc.steps.length - 1,
+              set: (n) => {
+                state.pipelineStep = Math.max(
+                  0,
+                  Math.min(sc.steps.length - 1, n),
+                );
+              },
+            };
+          }
+          if (state.tab === "scoped") {
+            const sc = SCOPED_SCENARIOS[state.scopedScenarioIdx];
+            return {
+              cur: state.scopedStep,
+              max: sc.steps.length - 1,
+              set: (n) => {
+                state.scopedStep = Math.max(
+                  0,
+                  Math.min(sc.steps.length - 1, n),
+                );
+              },
+            };
+          }
+          return null;
+        }
+        function togglePlayback() {
+          const bounds = currentStepBounds();
+          if (!bounds) return;
+          if (state.playing) {
+            stopPlayback();
+            render();
+            return;
+          }
+          if (bounds.cur >= bounds.max) {
+            bounds.set(0);
+          }
+          state.playing = true;
+          state.playTimer = window.setInterval(() => {
+            const b = currentStepBounds();
+            if (!b || b.cur >= b.max) {
+              stopPlayback();
+              render();
+              return;
+            }
+            b.set(b.cur + 1);
+            render();
+          }, 1900);
+          render();
+        }
+        function stepBy(delta) {
+          stopPlayback();
+          const bounds = currentStepBounds();
+          if (!bounds) return;
+          bounds.set(bounds.cur + delta);
+          render();
+        }
+        function sandboxReset() {
+          if (state.sandboxTimer !== null) {
+            window.clearInterval(state.sandboxTimer);
+            state.sandboxTimer = null;
+          }
+          state.sandboxEntries = [
+            { id: 1, kind: "task", name: "consumer", status: "running" },
+            {
+              id: 2,
+              kind: "defer",
+              name: "await consumer.settled",
+              status: "running",
+            },
+            { id: 3, kind: "resource", name: "Channel(4)", status: "running" },
+            { id: 4, kind: "task", name: "producer", status: "running" },
+          ];
+          state.sandboxNextId = 5;
+          state.sandboxClosing = false;
+          state.sandboxAborted = false;
+          state.sandboxFailure = null;
+          state.sandboxLogs = [
+            { text: 'Scope("demo") reset with 4 entries.', tone: "normal" },
+          ];
+          render();
+        }
+        function sandboxPush(kind) {
+          if (state.sandboxClosing) {
+            state.sandboxLogs.unshift({
+              text: `Error: cannot add ${kind} — scope is closing (#assertOpen)`,
+              tone: "err",
+            });
+            render();
+            return;
+          }
+          if (kind === "task" && state.sandboxAborted) {
+            state.sandboxLogs.unshift({
+              text: `Error: cannot spawn task — scope signal is already aborted!`,
+              tone: "err",
+            });
+            render();
+            return;
+          }
+          const id = state.sandboxNextId++;
+          const names = {
+            task: `worker-${id}`,
+            resource: `dbConn-${id}`,
+            defer: `cleanup-${id}()`,
+            child: `childScope-${id}`,
+          };
+          state.sandboxEntries.push({
+            id,
+            kind,
+            name: names[kind],
+            status: "running",
+          });
+          state.sandboxLogs.unshift({
+            text: `Pushed [${state.sandboxEntries.length - 1}] ${kind}: ${names[kind]}`,
+            tone: "ok",
+          });
+          render();
+        }
+        function sandboxCancelSingleTask(id) {
+          const entry = state.sandboxEntries.find((e) => e.id === id);
+          if (!entry || entry.kind !== "task" || entry.status !== "running")
+            return;
+          entry.status = "cancelled";
+          state.sandboxLogs.unshift({
+            text: `task.cancel("${entry.name}") → only this task stops (CancelledError is NOT a scope failure; siblings keep running).`,
+            tone: "warn",
+          });
+          render();
+        }
+        function sandboxFailTask(id) {
+          const entry = state.sandboxEntries.find((e) => e.id === id);
+          if (!entry || entry.kind !== "task" || entry.status !== "running")
+            return;
+          entry.status = "failed";
+          state.sandboxAborted = true;
+          state.sandboxFailure = `Error("${entry.name} crashed")`;
+          state.sandboxLogs.unshift({
+            text: `FAIL-FAST: ${entry.name} threw! scope.#fail() cancels scope.signal immediately — all running tasks & child scopes see abort at once!`,
+            tone: "err",
+          });
+          for (const other of state.sandboxEntries) {
+            if (
+              other.id !== id &&
+              other.status === "running" &&
+              (other.kind === "task" || other.kind === "child")
+            ) {
+              other.status = "cancelled";
+            }
+          }
+          sandboxStartUnwind();
+        }
+        function sandboxStartUnwind() {
+          if (state.sandboxClosing) return;
+          state.sandboxClosing = true;
+          state.sandboxLogs.unshift({
+            text: `await using block exited → #unwind() pops AsyncDisposableStack in LIFO order, one entry at a time...`,
+            tone: "warn",
+          });
+          render();
+          let cursor = state.sandboxEntries.length - 1;
+          const tick = () => {
+            while (
+              cursor >= 0 &&
+              state.sandboxEntries[cursor].status === "disposed"
+            ) {
+              cursor--;
+            }
+            if (cursor < 0) {
+              if (state.sandboxTimer !== null) {
+                window.clearInterval(state.sandboxTimer);
+                state.sandboxTimer = null;
+              }
+              state.sandboxAborted = true;
+              state.sandboxLogs.unshift({
+                text: state.sandboxFailure
+                  ? `Scope disposed → rethrowing first task failure: ${state.sandboxFailure}`
+                  : `Scope disposed cleanly! All entries unwound in reverse registration order.`,
+                tone: state.sandboxFailure ? "err" : "ok",
+              });
+              render();
+              return;
+            }
+            const entry = state.sandboxEntries[cursor];
+            if (entry.status !== "disposing") {
+              entry.status = "disposing";
+              const action =
+                entry.kind === "task"
+                  ? `cancel + await settled`
+                  : entry.kind === "resource"
+                    ? `[Symbol.dispose]()`
+                    : entry.kind === "child"
+                      ? `child.#unwind()`
+                      : `await defer fn`;
+              state.sandboxLogs.unshift({
+                text: `LIFO pop [${cursor}] ${entry.kind}(${entry.name}) → ${action}`,
+                tone: "normal",
+              });
+              render();
+            } else {
+              entry.status = "disposed";
+              cursor--;
+              render();
+            }
+          };
+          tick();
+          state.sandboxTimer = window.setInterval(tick, 650);
+        }
+        function renderCode(lines, activeLine, kind) {
+          return `<div class="code-block">${lines
+            .map((line, i) => {
+              const n = i + 1;
+              const cls =
+                n === activeLine
+                  ? `code-line active kind-${kind}`
+                  : "code-line";
+              return `<div class="${cls}"><span class="line-no">${n}</span><span class="line-txt">${esc(line || " ")}</span></div>`;
+            })
+            .join("")}</div>`;
+        }
+        function renderScrubber(steps, cur) {
+          return `<div class="scrubber">${steps
+            .map((s, idx) => {
+              const cls = [
+                "scrub-seg",
+                `kind-${s.kind}`,
+                idx < cur ? "done" : "",
+                idx === cur ? "current" : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              return `<button class="${cls}" data-scrub="${idx}" title="Step ${idx + 1}: ${esc(s.title)}"></button>`;
+            })
+            .join("")}</div>`;
+        }
+        function renderPlayback(cur, total) {
+          return `
+    <div class="playback">
+      <button class="btn" data-action="reset" title="Reset (R)">↺ Reset</button>
+      <button class="btn" data-action="prev" ${cur === 0 ? "disabled" : ""} title="Previous (←)">← Prev</button>
+      <span class="step-counter">${cur + 1} / ${total}</span>
+      <button class="btn" data-action="next" ${cur >= total - 1 ? "disabled" : ""} title="Next (→)">Next →</button>
+      <button class="btn btn-primary" data-action="play" title="Play / Pause (Space)">${state.playing ? "⏸ Pause" : "▶ Play"}</button>
+    </div>
+  `;
+        }
+        function renderFrames(frames, stepKind) {
+          return `<div class="frames-stack">${frames
+            .map(
+              (f) => `
+      <div class="frame-box ${f.active ? `active kind-${stepKind}` : ""}">
+        <div class="frame-header">
+          <span class="frame-name">${esc(f.name)}</span>
+          <span class="frame-status ${f.status}">${f.status}</span>
+        </div>
+        <div class="frame-detail">${esc(f.detail)}</div>
+      </div>`,
+            )
+            .join("")}</div>`;
+        }
+        function renderEffectsTab() {
+          const sc = EFFECT_SCENARIOS[state.effectScenarioIdx];
+          const step = sc.steps[state.effectStep];
+          const ts = step.typestate;
+          return `
+    <div class="controls-bar">
+      <div class="pill-group">
+        ${EFFECT_SCENARIOS.map((s, i) => `<button class="pill ${i === state.effectScenarioIdx ? "active" : ""}" data-effect-sc="${i}">${esc(s.label)}</button>`).join("")}
+      </div>
+      ${renderPlayback(state.effectStep, sc.steps.length)}
+    </div>
+
+    ${renderScrubber(sc.steps, state.effectStep)}
+
+    <div class="narration kind-${step.kind}">
+      <div class="narration-head">
+        <span class="narration-title">${esc(step.title)}</span>
+        <span class="narration-tag">${esc(step.tag)}</span>
+      </div>
+      <div class="narration-body">${esc(step.explanation)}</div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <span>Program Source (src/effect.ts semantics)</span>
+          <span>Line ${step.line}</span>
+        </div>
+        ${renderCode(sc.code, step.line, step.kind)}
+        <div class="card-body">
+          <div class="typestate-box">
+            <div class="typestate-label">Typestate Tracker — Program&lt;E, R&gt;</div>
+            <div style="margin-bottom:6px;color:#cbd5e1">${esc(ts.expr)}</div>
+            <div>
+              ${ts.handled.map((h) => `<span class="type-chip handled">${esc(h)}</span>`).join("")}
+              ${ts.remaining.length === 0 ? `<span class="type-chip ready">E = never</span>` : ts.remaining.map((r) => `<span class="type-chip ${r === "eff/Await" ? "await" : "unhandled"}">${esc(r)}</span>`).join("")}
+              <span class="type-chip" style="background:rgba(255,255,255,0.06);color:#e2e8f0">R = ${esc(ts.returnType)}</span>
+            </div>
+            <div style="margin-top:6px;font-size:11.5px;color:#94a3b8">Gate: <code>${esc(ts.runnableWith)}</code></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Generator &amp; Handler Frame Stack (Innermost → Outermost)</span>
+          <span>One-Shot Delimited Continuation</span>
+        </div>
+        <div class="card-body">
+          ${
+            step.flow
+              ? `<div class="flow-arrow ${step.flow.kind}" style="margin-bottom:12px">
+                  <span>${step.flow.direction === "up" ? "↑" : "↓"}</span>
+                  <span>${esc(step.flow.text)}</span>
+                </div>`
+              : ""
+          }
+          ${renderFrames(step.frames, step.kind)}
+        </div>
+      </div>
+    </div>
+  `;
+        }
+        function renderScopeTab() {
+          const modeBar = `
+    <div class="controls-bar">
+      <div class="pill-group">
+        <button class="pill ${state.scopeSubMode === "pipeline" ? "active" : ""}" data-scope-mode="pipeline">A. Graceful Pipeline Shutdown (Step-Through)</button>
+        <button class="pill ${state.scopeSubMode === "sandbox" ? "active" : ""}" data-scope-mode="sandbox">B. Interactive Scope Stack Playground</button>
+      </div>
+      ${
+        state.scopeSubMode === "pipeline"
+          ? renderPlayback(
+              state.pipelineStep,
+              PIPELINE_SCENARIOS[state.pipelineScenarioIdx].steps.length,
+            )
+          : `<div class="playback">
+               <button class="btn btn-scope" data-sb-push="task">+ spawn(task)</button>
+               <button class="btn btn-scope" data-sb-push="resource">+ use(res)</button>
+               <button class="btn btn-scope" data-sb-push="defer">+ defer(fn)</button>
+               <button class="btn btn-scope" data-sb-push="child">+ child()</button>
+               <button class="btn btn-primary" data-sb-exit ${state.sandboxClosing ? "disabled" : ""}>Exit Block (LIFO)</button>
+               <button class="btn" data-sb-reset>↺ Reset</button>
+             </div>`
+      }
+    </div>
+  `;
+          if (state.scopeSubMode === "sandbox") {
+            return `${modeBar}${renderSandboxView()}`;
+          }
+          const sc = PIPELINE_SCENARIOS[state.pipelineScenarioIdx];
+          const step = sc.steps[state.pipelineStep];
+          const slotsHtml = Array.from({ length: step.capacity }, (_, i) => {
+            const item = step.buffer[i];
+            if (!item) return `<div class="slot">·</div>`;
+            return `<div class="slot ${item.stranded ? "stranded" : "filled"}">#${item.val}</div>`;
+          }).join("");
+          return `
+    ${modeBar}
+    <div class="pill-group" style="margin-bottom:12px">
+      ${PIPELINE_SCENARIOS.map((s, i) => `<button class="pill ${i === state.pipelineScenarioIdx ? "active" : ""}" data-pipe-sc="${i}">${esc(s.label)}</button>`).join("")}
+    </div>
+
+    ${renderScrubber(sc.steps, state.pipelineStep)}
+
+    <div class="narration kind-${step.kind}">
+      <div class="narration-head">
+        <span class="narration-title">${esc(step.title)}</span>
+        <span class="narration-tag">${esc(step.tag)}</span>
+      </div>
+      <div class="narration-body">${esc(step.explanation)}</div>
+    </div>
+
+    <div class="pipeline-stage">
+      <div class="pipe-node ${step.producerState}">
+        <div class="pipe-title">Producer Task</div>
+        <div class="pipe-state">${esc(step.producerNote)}</div>
+      </div>
+      <div class="pipe-node ${step.channelClosed ? "draining" : "running"}">
+        <div class="pipe-title">Channel(${step.capacity}) — ${step.channelClosed ? "CLOSED (drainable)" : "OPEN"}</div>
+        <div class="channel-slots">${slotsHtml}</div>
+      </div>
+      <div class="pipe-node ${step.consumerState}">
+        <div class="pipe-title">Consumer Task</div>
+        <div class="pipe-state">${esc(step.consumerNote)}</div>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <span>Pipeline Registration Order</span>
+          <span>Line ${step.line}</span>
+        </div>
+        ${renderCode(sc.code, step.line, step.kind)}
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Scope AsyncDisposableStack (LIFO — Top Pops First!)</span>
+          <span>Reverse Registration Order</span>
+        </div>
+        <div class="card-body">
+          <div class="lifo-stack">
+            ${step.stack
+              .map(
+                (entry) => `
+              <div class="stack-entry kind-${entry.kind} ${entry.state}">
+                <div>
+                  <span class="stack-idx">[${entry.idx}]</span>
+                  <span>${esc(entry.label)}</span>
+                </div>
+                <span style="color:#94a3b8;font-size:11.5px">${esc(entry.note)}</span>
+              </div>`,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+        }
+        function renderSandboxView() {
+          const statusText = state.sandboxFailure
+            ? `FAILED (${state.sandboxFailure})`
+            : state.sandboxClosing
+              ? "UNWINDING (closing = true)"
+              : "OPEN (accepting tasks & resources)";
+          return `
+    <div class="narration ${state.sandboxFailure ? "kind-error" : state.sandboxClosing ? "kind-cancel" : "kind-scope"}">
+      <div class="narration-head">
+        <span class="narration-title">Interactive Scope("demo") — ${esc(statusText)}</span>
+        <span class="narration-tag">signal.aborted = ${state.sandboxAborted}</span>
+      </div>
+      <div class="narration-body">
+        Push tasks, resources, defers, or child scopes onto the stack. Click <b>Cancel</b> on a single task (siblings keep running!), click <b>Fail</b> on a task to trigger <b>Fail-Fast</b> (all siblings abort together!), or click <b>Exit Block (LIFO)</b> to watch sequential reverse-order disposal.
+      </div>
+    </div>
+
+    <div class="grid-2-eq">
+      <div class="card">
+        <div class="card-head">
+          <span>AsyncDisposableStack (Top Pops First)</span>
+          <span>${state.sandboxEntries.length} entries</span>
+        </div>
+        <div class="card-body">
+          <div class="lifo-stack">
+            ${
+              state.sandboxEntries.length === 0
+                ? `<div class="lifo-empty">Stack is empty — push an entry above</div>`
+                : state.sandboxEntries
+                    .map(
+                      (e, idx) => `
+                <div class="stack-entry kind-${e.kind} ${e.status === "disposing" ? "active" : e.status === "disposed" ? "disposed" : e.status === "failed" ? "failed" : ""}">
+                  <div>
+                    <span class="stack-idx">[${idx}]</span>
+                    <strong>${esc(e.kind)}</strong>(${esc(e.name)})
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <span class="frame-status ${e.status === "running" ? "running" : e.status === "disposing" ? "unwinding" : e.status === "failed" ? "aborted" : e.status === "cancelled" ? "cancelled" : "done"}">${e.status}</span>
+                    ${
+                      e.kind === "task" &&
+                      e.status === "running" &&
+                      !state.sandboxClosing
+                        ? `<button class="btn" style="padding:3px 7px;font-size:11px" data-sb-cancel="${e.id}">Cancel</button>
+                           <button class="btn btn-danger" style="padding:3px 7px;font-size:11px" data-sb-fail="${e.id}">Fail!</button>`
+                        : ""
+                    }
+                  </div>
+                </div>`,
+                    )
+                    .join("")
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Scope Execution &amp; Unwind Log</span>
+          <span>Newest First</span>
+        </div>
+        <div class="card-body">
+          <div class="log-box" style="max-height:360px">
+            ${state.sandboxLogs.map((l) => `<div class="log-entry ${l.tone}">• ${esc(l.text)}</div>`).join("")}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+        }
+        function renderScopedTab() {
+          const sc = SCOPED_SCENARIOS[state.scopedScenarioIdx];
+          const step = sc.steps[state.scopedStep];
+          return `
+    <div class="controls-bar">
+      <div class="pill-group">
+        ${SCOPED_SCENARIOS.map((s, i) => `<button class="pill ${i === state.scopedScenarioIdx ? "active" : ""}" data-scoped-sc="${i}">${esc(s.label)}</button>`).join("")}
+      </div>
+      ${renderPlayback(state.scopedStep, sc.steps.length)}
+    </div>
+
+    ${renderScrubber(sc.steps, state.scopedStep)}
+
+    <div class="narration kind-${step.kind}">
+      <div class="narration-head">
+        <span class="narration-title">${esc(step.title)}</span>
+        <span class="narration-tag">${esc(step.tag)}</span>
+      </div>
+      <div class="narration-body">${esc(step.explanation)}</div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head">
+          <span>scoped() Program (src/concurrency/scoped.ts)</span>
+          <span>Line ${step.line}</span>
+        </div>
+        ${renderCode(sc.code, step.line, step.kind)}
+        <div class="card-body">
+          <div class="typestate-label">Captured HandlerEnv (shared across body &amp; all tasks)</div>
+          <div class="env-table" style="margin-bottom:14px">
+            ${step.env.map((item) => `<span class="env-pill ${item.state}"><b>${esc(item.tag)}</b> → ${esc(item.owner)}</span>`).join("")}
+          </div>
+
+          <div class="typestate-label">AbortSignal Tree</div>
+          <div class="signal-tree">
+            ${step.signals
+              .map(
+                (sig) => `
+              <div class="sig-node indent-${sig.indent} ${sig.state}">
+                <span>${sig.indent > 0 ? "└─ " : ""}${esc(sig.name)}</span>
+                <span style="font-size:11px;color:#cbd5e1">${esc(sig.detail)}</span>
+              </div>`,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>Enclosing Frames, Scope Body &amp; Concurrent Tasks</span>
+          <span>Effects + Scopes Bridge</span>
+        </div>
+        <div class="card-body">
+          ${
+            step.flow
+              ? `<div class="flow-arrow ${step.flow.kind}" style="margin-bottom:12px">
+                  <span>${step.flow.direction === "up" ? "↑" : "↓"}</span>
+                  <span>${esc(step.flow.text)}</span>
+                </div>`
+              : ""
+          }
+          ${renderFrames(step.frames, step.kind)}
+        </div>
+      </div>
+    </div>
+  `;
+        }
+        function render() {
+          const root = document.getElementById("app");
+          if (!root) return;
+          let body = "";
+          if (state.tab === "effects") body = renderEffectsTab();
+          else if (state.tab === "scope") body = renderScopeTab();
+          else body = renderScopedTab();
+          root.innerHTML = `
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-title">
+            <span>@saunos/effects</span>
+            <span class="brand-badge">Interactive Architecture Visualizer</span>
+          </div>
+          <div class="brand-sub">Algebraic effects on generators + structured concurrency scopes on AsyncDisposableStack</div>
+        </div>
+        <div class="legend">
+          <span class="legend-item"><span class="dot" style="background:var(--c-effect)"></span>yield* Effect</span>
+          <span class="legend-item"><span class="dot" style="background:var(--c-resume)"></span>resume()</span>
+          <span class="legend-item"><span class="dot" style="background:var(--c-cancel)"></span>cancel()</span>
+          <span class="legend-item"><span class="dot" style="background:var(--c-shield)"></span>Shielded finally</span>
+          <span class="legend-item"><span class="dot" style="background:var(--c-scope)"></span>Scope LIFO</span>
+          <span class="legend-item"><span class="dot" style="background:var(--c-error)"></span>Abort / Fail-Fast</span>
+        </div>
+      </header>
+
+      <nav class="tabs">
+        <button class="tab-btn ${state.tab === "effects" ? "active" : ""}" data-tab="effects">
+          <span class="tab-num">1</span> Effects &amp; Handler Frames
+        </button>
+        <button class="tab-btn ${state.tab === "scope" ? "active" : ""}" data-tab="scope">
+          <span class="tab-num">2</span> Scope LIFO Stack &amp; Channel
+        </button>
+        <button class="tab-btn ${state.tab === "scoped" ? "active" : ""}" data-tab="scoped">
+          <span class="tab-num">3</span> scoped() Bridge &amp; Routing
+        </button>
+      </nav>
+
+      <main>${body}</main>
+
+      <footer style="margin-top:20px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <div class="kbd-hint">
+          Shortcuts: <kbd>←</kbd> <kbd>→</kbd> step · <kbd>Space</kbd> play/pause · <kbd>R</kbd> reset
+        </div>
+        <div class="kbd-hint">
+          Source: <code>src/effect.ts</code> · <code>src/concurrency/scope.ts</code> · <code>src/concurrency/scoped.ts</code> · <code>src/concurrency/channel.ts</code>
+        </div>
+      </footer>
+    </div>
+  `;
+          bindEvents(root);
+        }
+        function bindEvents(root) {
+          root.querySelectorAll("[data-tab]").forEach((el) => {
+            el.addEventListener("click", () => {
+              stopPlayback();
+              state.tab = el.dataset.tab;
+              render();
+            });
+          });
+          root.querySelectorAll("[data-effect-sc]").forEach((el) => {
+            el.addEventListener("click", () => {
+              stopPlayback();
+              state.effectScenarioIdx = Number(el.dataset.effectSc);
+              state.effectStep = 0;
+              render();
+            });
+          });
+          root.querySelectorAll("[data-scope-mode]").forEach((el) => {
+            el.addEventListener("click", () => {
+              stopPlayback();
+              state.scopeSubMode = el.dataset.scopeMode;
+              render();
+            });
+          });
+          root.querySelectorAll("[data-pipe-sc]").forEach((el) => {
+            el.addEventListener("click", () => {
+              stopPlayback();
+              state.pipelineScenarioIdx = Number(el.dataset.pipeSc);
+              state.pipelineStep = 0;
+              render();
+            });
+          });
+          root.querySelectorAll("[data-scoped-sc]").forEach((el) => {
+            el.addEventListener("click", () => {
+              stopPlayback();
+              state.scopedScenarioIdx = Number(el.dataset.scopedSc);
+              state.scopedStep = 0;
+              render();
+            });
+          });
+          root.querySelectorAll("[data-scrub]").forEach((el) => {
+            el.addEventListener("click", () => {
+              stopPlayback();
+              const b = currentStepBounds();
+              if (b) {
+                b.set(Number(el.dataset.scrub));
+                render();
+              }
+            });
+          });
+          root.querySelectorAll("[data-action]").forEach((el) => {
+            el.addEventListener("click", () => {
+              const act = el.dataset.action;
+              if (act === "prev") stepBy(-1);
+              else if (act === "next") stepBy(1);
+              else if (act === "play") togglePlayback();
+              else if (act === "reset") {
+                stopPlayback();
+                const b = currentStepBounds();
+                if (b) b.set(0);
+                render();
+              }
+            });
+          });
+          root.querySelectorAll("[data-sb-push]").forEach((el) => {
+            el.addEventListener("click", () => sandboxPush(el.dataset.sbPush));
+          });
+          root
+            .querySelector("[data-sb-exit]")
+            ?.addEventListener("click", () => sandboxStartUnwind());
+          root
+            .querySelector("[data-sb-reset]")
+            ?.addEventListener("click", () => sandboxReset());
+          root.querySelectorAll("[data-sb-cancel]").forEach((el) => {
+            el.addEventListener("click", () =>
+              sandboxCancelSingleTask(Number(el.dataset.sbCancel)),
+            );
+          });
+          root.querySelectorAll("[data-sb-fail]").forEach((el) => {
+            el.addEventListener("click", () =>
+              sandboxFailTask(Number(el.dataset.sbFail)),
+            );
+          });
+        }
+        window.addEventListener("keydown", (ev) => {
+          if (
+            ev.target instanceof HTMLInputElement ||
+            ev.target instanceof HTMLTextAreaElement
+          )
+            return;
+          if (ev.key === "ArrowRight") {
+            ev.preventDefault();
+            stepBy(1);
+          } else if (ev.key === "ArrowLeft") {
+            ev.preventDefault();
+            stepBy(-1);
+          } else if (ev.key === " ") {
+            if (currentStepBounds()) {
+              ev.preventDefault();
+              togglePlayback();
+            }
+          } else if (ev.key === "r" || ev.key === "R") {
+            const b = currentStepBounds();
+            if (b) {
+              stopPlayback();
+              b.set(0);
+              render();
+            }
+          }
+        });
+        render();
+      })();
+    </script>
+  </body>
+</html>

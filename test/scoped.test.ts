@@ -1,8 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { CLOSED, Channel } from "../src/concurrency/channel.ts";
-import { sleep } from "../src/concurrency/scope.ts";
-import { child, defer, join, scoped, spawn, use } from "../src/concurrency/scoped.ts";
-import { CancelledError, type Program, awaitP, cancel, effect, program, resume } from "../src/effect.ts";
+import { CancelledError, sleep } from "../src/concurrency/scope.ts";
+import {
+  type Program,
+  awaitP,
+  cancel,
+  child,
+  defer,
+  effect,
+  join,
+  program,
+  resume,
+  scoped,
+  spawn,
+  use,
+} from "../src/effects/index.ts";
 
 const Log = effect("Log")<string>();
 const Ask = effect("Ask")<void, number>();
@@ -50,7 +62,10 @@ describe("scoped: the resource stack", () => {
       program(function* () {
         // Count inside the thunk: if the abort wins the race in the same tick
         // as an accepted send, code after the yield* does not run.
-        while (true) yield* awaitP((signal) => queue.send(produced, signal).then((ok) => ok && void produced++));
+        while (true)
+          yield* awaitP((signal) =>
+            queue.send(produced, signal).then((ok) => ok && void produced++),
+          );
       });
     const prog = scoped("pipeline", function* () {
       const queue = new Channel<number>(5);
@@ -76,7 +91,10 @@ describe("scoped: the resource stack", () => {
           } finally {
             // The scope is unwinding: it refuses new tasks.
             try {
-              yield* spawn("late", program(function* () {}));
+              yield* spawn(
+                "late",
+                program(function* () {}),
+              );
             } catch (e) {
               error = e;
             }
@@ -114,12 +132,16 @@ describe("scoped: the resource stack", () => {
       );
       return yield* join(t);
     });
-    expect(await run.handle(Log, (m) => (logs.push(m), resume())).runAsync("a", 3)).toBe(6);
+    expect(
+      await run.handle(Log, (m) => (logs.push(m), resume())).runAsync("a", 3),
+    ).toBe(6);
 
     const outer = program(function* () {
       return yield* run.with("b", 5);
     });
-    expect(await outer.handle(Log, (m) => (logs.push(m), resume())).runAsync()).toBe(10);
+    expect(
+      await outer.handle(Log, (m) => (logs.push(m), resume())).runAsync(),
+    ).toBe(10);
     expect(logs).toEqual(["a:3", "b:5"]);
   });
 });
@@ -220,13 +242,17 @@ describe("scoped: failures and cancellation", () => {
       const a = yield* spawn("a", waitForCancel("a", log));
       const b = yield* spawn("b", waitForCancel("b", log));
       // The unwind stops b first; with a hard stop, a has already seen the abort.
-      yield* defer(() => void (sawAbortTogether = a.signal.aborted && b.signal.aborted));
+      yield* defer(
+        () => void (sawAbortTogether = a.signal.aborted && b.signal.aborted),
+      );
       yield* awaitP((signal) => sleep(10_000, signal));
     });
     const controller = new AbortController();
     setTimeout(() => controller.abort("shutdown"), 5);
     const started = performance.now();
-    const error = await prog.runAsyncWith({ signal: controller.signal }).catch((e) => e);
+    const error = await prog
+      .runAsyncWith({ signal: controller.signal })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(CancelledError);
     expect(error.reason).toBe("shutdown");
     expect(sawAbortTogether).toBe(true);
@@ -250,7 +276,9 @@ describe("scoped: failures and cancellation", () => {
         log.push("cleanup");
       }
     });
-    const error = await prog.runAsyncWith({ signal: controller.signal }).catch((e) => e);
+    const error = await prog
+      .runAsyncWith({ signal: controller.signal })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(CancelledError);
     expect(error.reason).toBe("sync");
     expect(started).toBe(false);
@@ -318,7 +346,10 @@ describe("scoped: handlers via .handle()", () => {
       });
     const prog = scoped("test", function* () {
       const a = yield* spawn("a", worker("a"));
-      const b = yield* spawn("b", worker("b").handle(Ask, () => resume(2)));
+      const b = yield* spawn(
+        "b",
+        worker("b").handle(Ask, () => resume(2)),
+      );
       yield* join(a);
       yield* join(b);
       yield* Log(`body: ${yield* Ask()}`);
@@ -522,9 +553,16 @@ describe("scoped: handlers via .handle()", () => {
       );
       return yield* join(task);
     });
-    expect(await prog.handle(Log, (m) => (logs.push(m), resume())).runAsync()).toBe(7);
+    expect(
+      await prog.handle(Log, (m) => (logs.push(m), resume())).runAsync(),
+    ).toBe(7);
     expect(logs).toEqual(["from the handle"]);
-    expect(() => handle?.spawn("late", program(function* () {}))).toThrow(/closing/);
+    expect(() =>
+      handle?.spawn(
+        "late",
+        program(function* () {}),
+      ),
+    ).toThrow(/closing/);
   });
 
   test("cancel() from an enclosing .handle() inside a spawned task unwinds the scope and returns the cancel value", async () => {
@@ -615,7 +653,9 @@ describe("scoped: handlers via .handle()", () => {
       const t = yield* spawn("esc", outerCancelWorker);
       return yield* join(t);
     });
-    expect(await prog2.handle(Fail, (m) => cancel(`outer:${m}`)).runAsync()).toBe("outer:escaped");
+    expect(
+      await prog2.handle(Fail, (m) => cancel(`outer:${m}`)).runAsync(),
+    ).toBe("outer:escaped");
   });
 
   test("cleanup error after a cross-task cancel reports the cleanup error directly", async () => {
@@ -651,7 +691,8 @@ describe("scoped: handlers via .handle()", () => {
     });
     // @ts-expect-error — Log from spawned task is still unhandled.
     () => s.runAsync();
-    const sOk: () => Promise<void> = () => s.handle(Log, () => resume()).runAsync();
+    const sOk: () => Promise<void> = () =>
+      s.handle(Log, () => resume()).runAsync();
 
     // Scope effects are removed, spawned & body effects remain, and Await is added.
     const p = scoped("t", function* () {
@@ -664,8 +705,16 @@ describe("scoped: handlers via .handle()", () => {
     // @ts-expect-error — the scope effects are handled by scoped.
     const use_: Left = "eff/scope/use";
     // @ts-expect-error — the program is async: run() needs E = never.
-    () => p.handle(Log, () => resume()).handle(Ask, () => resume(1)).run();
-    const ok: () => Promise<number> = () => p.handle(Log, () => resume()).handle(Ask, () => resume(1)).runAsync();
+    () =>
+      p
+        .handle(Log, () => resume())
+        .handle(Ask, () => resume(1))
+        .run();
+    const ok: () => Promise<number> = () =>
+      p
+        .handle(Log, () => resume())
+        .handle(Ask, () => resume(1))
+        .runAsync();
 
     // child<E>() prevents smuggling unhandled effects through nested spawn().
     scoped("child-check", function* () {

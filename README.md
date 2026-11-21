@@ -2,10 +2,10 @@
 
 TypeScript utilities for Bun. The package has two entry points:
 
-| import path | contents |
-| --- | --- |
-| `@saunos/effects/effect` | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
-| `@saunos/effects/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`. |
+| import path                   | contents                                                                                              |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `@saunos/effects/effect`      | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
+| `@saunos/effects/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`.                  |
 
 `effect` imports nothing. `concurrency` imports `effect`, because the Scope effects (`scoped`, `spawn`, ...) are programs. The exports are the TypeScript source, so there is no build step.
 
@@ -25,7 +25,7 @@ A tiny prototype of algebraic effects for TypeScript, modelled on [corophage](ht
 
 ```ts
 const Ask = effect("Ask")<string, number>(); // payload string, resumes with number
-const Log = effect("Log")<string>();         // resumes with void
+const Log = effect("Log")<string>(); // resumes with void
 
 const prog = program(function* () {
   const age = yield* Ask("age?");
@@ -71,7 +71,7 @@ const prog = program(function* () {
   const res = yield* awaitP(() => fetch(url)); // Response
   return res.status;
 });
-await prog.runAsync();                              // really awaits
+await prog.runAsync(); // really awaits
 prog.handle(Await, () => resume(fakeResponse)).run(); // or mock it; fetch is never called
 ```
 
@@ -81,18 +81,22 @@ prog.handle(Await, () => resume(fakeResponse)).run(); // or mock it; fetch is ne
 - Async handlers are invoked lazily through an `Await` thunk: they receive the run's `AbortSignal` (or a never-aborting signal while unwinding) and are not started if the signal has already aborted.
 - Nested programs can have async handlers. The thunk is yielded upward as an `Await` effect, and the outermost `runAsync()` / `runAsyncWith()` runs and awaits it.
 
-`.handle(Await, ...)` catches *every* await in the program. To intercept one specific operation, declare a named effect for it, and give it an async handler in production:
+`.handle(Await, ...)` catches _every_ await in the program. To intercept one specific operation, declare a named effect for it, and give it an async handler in production:
 
 ```ts
 const Fetch = effect("Fetch")<string, Response>();
 
 const prog = program(function* () {
-  const res = yield* Fetch("https://api/users");   // what to do, not a running promise
-  return yield* awaitP(() => res.json());          // a plain await, not intercepted
+  const res = yield* Fetch("https://api/users"); // what to do, not a running promise
+  return yield* awaitP(() => res.json()); // a plain await, not intercepted
 });
 
-prog.handleAsync(Fetch, async (url, signal) => resume(await fetch(url, { signal }))).runAsync(); // production
-prog.handle(Fetch, () => resume(Response.json([]))).runAsync();                                  // test: no network
+prog
+  .handleAsync(Fetch, async (url, signal) =>
+    resume(await fetch(url, { signal })),
+  )
+  .runAsync(); // production
+prog.handle(Fetch, () => resume(Response.json([]))).runAsync(); // test: no network
 ```
 
 ### Cancellation
@@ -141,7 +145,7 @@ import { Channel, Scope, sleep } from "@saunos/effects/concurrency";
   const queue = new Channel<Job>(100);
   const consumer = scope.spawn("consumer", (task) => drain(queue, task.signal));
   scope.defer(() => consumer.settled); // 3. wait until the consumer drains the queue
-  scope.use(queue);                    // 2. close the queue
+  scope.use(queue); // 2. close the queue
   scope.spawn("producer", (task) => produce(queue, task.signal)); // 1. stop the producer
   await untilShutdown();
 } // here, the producer is stopped, the queue is closed and drained, and the consumer is finished
@@ -162,14 +166,21 @@ The registration order is the shutdown order. A task that the unwind has not rea
 A program can ask for scope operations as effects. `scoped(name, body)` interprets them with a new `Scope` for each run:
 
 ```ts
-import { Channel, defer, scoped, sleep, spawn, use } from "@saunos/effects/concurrency";
+import {
+  Channel,
+  defer,
+  scoped,
+  sleep,
+  spawn,
+  use,
+} from "@saunos/effects/concurrency";
 import { awaitP, resume } from "@saunos/effects/effect";
 
 const pipeline = scoped("pipeline", function* () {
   const queue = new Channel<number>(10);
   const consumer = yield* spawn("consumer", consume(queue)); // consume(queue) is a Program
   yield* defer(() => consumer.settled); // 3. wait until the consumer drains the queue
-  yield* use(queue);                    // 2. close the queue
+  yield* use(queue); // 2. close the queue
   yield* spawn("producer", produce(queue)); // 1. stop the producer
   yield* awaitP((signal) => sleep(1000, signal));
 }); // Program<Log | AwaitEffect, void>
@@ -179,13 +190,13 @@ await pipeline
   .runAsyncWith({ signal });
 ```
 
-| Effect | Gives back | What it does |
-| --- | --- | --- |
-| `spawn(name, program)` | `Task<R>` | Starts `program` as a task of the scope. |
-| `join(task)` | `R` | Waits for the task, and gives its result. |
-| `use(resource)` | the resource | Puts the resource on the stack of the scope. |
-| `defer(fn)` | nothing | Puts a cleanup step on the stack. |
-| `child<E>(name)` | `ScopeHandle<E>` | Makes a nested scope for code that is not an effect (a callback). The handle can `spawn` and `cancel`, but not dispose. After the run, it refuses new work. |
+| Effect                 | Gives back       | What it does                                                                                                                                                |
+| ---------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spawn(name, program)` | `Task<R>`        | Starts `program` as a task of the scope.                                                                                                                    |
+| `join(task)`           | `R`              | Waits for the task, and gives its result.                                                                                                                   |
+| `use(resource)`        | the resource     | Puts the resource on the stack of the scope.                                                                                                                |
+| `defer(fn)`            | nothing          | Puts a cleanup step on the stack.                                                                                                                           |
+| `child<E>(name)`       | `ScopeHandle<E>` | Makes a nested scope for code that is not an effect (a callback). The handle can `spawn` and `cancel`, but not dispose. After the run, it refuses new work. |
 
 The rules:
 

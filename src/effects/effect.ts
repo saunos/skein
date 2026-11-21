@@ -17,6 +17,8 @@
  * effects are still unhandled; `.run()` only type-checks once `E` is `never`.
  */
 
+import { CancelledError } from "../concurrency/scope";
+
 /** Phantom brand carrying an effect's resume type; never set at runtime. */
 declare const ResumeType: unique symbol;
 
@@ -28,7 +30,11 @@ declare const ResumeType: unique symbol;
  * itself, and whatever the driver passes to `next()` becomes the value of the
  * `yield*` expression. That is how `const n = yield* Ask("age")` gets `n`.
  */
-export interface Effect<Tag extends string = string, Payload = unknown, Resume = unknown> {
+export interface Effect<
+  Tag extends string = string,
+  Payload = unknown,
+  Resume = unknown,
+> {
   readonly tag: Tag;
   readonly payload: Payload;
   readonly [ResumeType]?: Resume;
@@ -37,12 +43,16 @@ export interface Effect<Tag extends string = string, Payload = unknown, Resume =
 
 export type AnyEffect = Effect<string, any, any>;
 
-export type PayloadOf<E> = E extends Effect<string, infer P, unknown> ? P : never;
-export type ResumeOf<E> = E extends Effect<string, unknown, infer R> ? R : never;
+export type PayloadOf<E> =
+  E extends Effect<string, infer P, unknown> ? P : never;
+export type ResumeOf<E> =
+  E extends Effect<string, unknown, infer R> ? R : never;
 
 /** The constructor returned by `effect(...)`. Call it to perform the effect. */
 export interface EffectDef<Tag extends string, Payload, Resume> {
-  (...args: [Payload] extends [void] ? [] : [payload: Payload]): Effect<Tag, Payload, Resume>;
+  (
+    ...args: [Payload] extends [void] ? [] : [payload: Payload]
+  ): Effect<Tag, Payload, Resume>;
   readonly tag: Tag;
 }
 
@@ -147,17 +157,6 @@ export function currentSignal(): AwaitEffect<AbortSignal> {
 }
 
 /**
- * Thrown when a run stops because its signal aborted. `reason` is the
- * abort reason of the signal.
- */
-export class CancelledError extends Error {
-  override readonly name = "CancelledError";
-  constructor(readonly reason?: unknown) {
-    super(reason instanceof Error ? `cancelled: ${reason.message}` : "cancelled", { cause: reason });
-  }
-}
-
-/**
  * A signal that never aborts. Thunks get it under `runAsync()` with no
  * signal, and while a program unwinds (shielded cleanup).
  */
@@ -178,7 +177,10 @@ export type Settled =
  * here (the `then` below), so it never becomes an unhandled rejection.
  * A thunk that throws synchronously counts as a rejection.
  */
-export function settleOrAbort(start: AwaitThunk, signal: AbortSignal): Promise<Settled> {
+export function settleOrAbort(
+  start: AwaitThunk,
+  signal: AbortSignal,
+): Promise<Settled> {
   if (signal.aborted) return Promise.resolve({ kind: "aborted" });
   let work: Promise<Settled>;
   try {
@@ -196,7 +198,9 @@ export function settleOrAbort(start: AwaitThunk, signal: AbortSignal): Promise<S
   signal.addEventListener("abort", onAbort, { once: true });
   // Remove the listener when the race ends, so a long-lived signal does
   // not collect one listener for each await.
-  return Promise.race([work, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
+  return Promise.race([work, aborted]).finally(() =>
+    signal.removeEventListener("abort", onAbort),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +208,9 @@ export function settleOrAbort(start: AwaitThunk, signal: AbortSignal): Promise<S
 // ---------------------------------------------------------------------------
 
 /** A synchronous handler for effect E. */
-export type Handler<E, C = unknown> = (payload: PayloadOf<E>) => Control<ResumeOf<E>, C>;
+export type Handler<E, C = unknown> = (
+  payload: PayloadOf<E>,
+) => Control<ResumeOf<E>, C>;
 
 /**
  * An async handler for effect E. Requires `runAsync()` / `runAsyncWith()`.
@@ -234,7 +240,9 @@ type HandledTags<H> = {
 }[keyof H];
 
 /** What a handler may cancel with, read off its (possibly async) return type. */
-export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret ? CancelOf<Awaited<Ret>> : never;
+export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret
+  ? CancelOf<Awaited<Ret>>
+  : never;
 
 // ---------------------------------------------------------------------------
 // Internal handler-environment protocol (used by `scoped` to share `.handle()`
@@ -251,7 +259,10 @@ interface CancelFramePayload {
 }
 
 type AnySyncHandler = (payload: unknown) => Control<unknown, unknown>;
-type AnyAsyncHandler = (payload: unknown, signal: AbortSignal) => PromiseLike<Control<unknown, unknown>>;
+type AnyAsyncHandler = (
+  payload: unknown,
+  signal: AbortSignal,
+) => PromiseLike<Control<unknown, unknown>>;
 
 /** Stored handler entry, distinguishing sync handlers from lazy async handlers. */
 export type HandlerEntry =
@@ -284,15 +295,24 @@ export class CancelToFrame {
  */
 export function* captureHandlers(): Generator<never, HandlerEnv, unknown> {
   const env = new Map<string, BoundHandler>();
-  return (yield { tag: CAPTURE_HANDLERS_TAG, payload: env } as never) as HandlerEnv;
+  return (yield {
+    tag: CAPTURE_HANDLERS_TAG,
+    payload: env,
+  } as never) as HandlerEnv;
 }
 
 /**
  * Route a `cancel(value)` up to the enclosing `Program` frame identified by
  * `frame`, skipping intermediate `catch` blocks and running `finally` blocks.
  */
-export function* cancelToFrame(frame: symbol, value: unknown): Generator<never, never, unknown> {
-  yield { tag: CANCEL_FRAME_TAG, payload: { frame, value } satisfies CancelFramePayload } as never;
+export function* cancelToFrame(
+  frame: symbol,
+  value: unknown,
+): Generator<never, never, unknown> {
+  yield {
+    tag: CANCEL_FRAME_TAG,
+    payload: { frame, value } satisfies CancelFramePayload,
+  } as never;
   throw new Error("unreachable: cancelToFrame was resumed");
 }
 
@@ -310,7 +330,9 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
 // Program: a generator plus the handlers attached to it so far.
 // ---------------------------------------------------------------------------
 
-type ProgramFn<E extends AnyEffect, R, Args extends unknown[]> = (...args: Args) => Generator<E, R, unknown>;
+type ProgramFn<E extends AnyEffect, R, Args extends unknown[]> = (
+  ...args: Args
+) => Generator<E, R, unknown>;
 // `any[]` params: the erased body must accept every concrete `ProgramFn<E, R, Args>`.
 type AnyBody = (...args: any[]) => Generator<AnyEffect, unknown, unknown>;
 
@@ -354,7 +376,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     def: { readonly tag: Tag },
     handler: H,
   ): Program<Exclude<E, { tag: Tag }>, R | CancelOfHandler<H>, Args> {
-    const handlers = new Map(this.handlers).set(def.tag, { async: false, fn: handler as AnySyncHandler });
+    const handlers = new Map(this.handlers).set(def.tag, {
+      async: false,
+      fn: handler as AnySyncHandler,
+    });
     return new Program(this.body, handlers, this.boundArgs, this.inherited);
   }
 
@@ -367,18 +392,32 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * it receives the run's `AbortSignal` (or a non-aborting signal while
    * unwinding) and is never called if the signal has already aborted.
    */
-  handleAsync<Tag extends E["tag"], H extends AsyncHandler<Extract<E, { tag: Tag }>>>(
+  handleAsync<
+    Tag extends E["tag"],
+    H extends AsyncHandler<Extract<E, { tag: Tag }>>,
+  >(
     def: { readonly tag: Tag },
     handler: H,
-  ): Program<Exclude<E, { tag: Tag }> | AwaitEffect, R | CancelOfHandler<H>, Args> {
-    const handlers = new Map(this.handlers).set(def.tag, { async: true, fn: handler as AnyAsyncHandler });
+  ): Program<
+    Exclude<E, { tag: Tag }> | AwaitEffect,
+    R | CancelOfHandler<H>,
+    Args
+  > {
+    const handlers = new Map(this.handlers).set(def.tag, {
+      async: true,
+      fn: handler as AnyAsyncHandler,
+    });
     return new Program(this.body, handlers, this.boundArgs, this.inherited);
   }
 
   /** Attach several synchronous handlers at once, keyed by effect tag. */
   handleAll<H extends Handlers<E>>(
     handlers: H,
-  ): Program<Exclude<E, { tag: HandledTags<H> }>, R | CancelOfHandler<H[keyof H]>, Args> {
+  ): Program<
+    Exclude<E, { tag: HandledTags<H> }>,
+    R | CancelOfHandler<H[keyof H]>,
+    Args
+  > {
     const merged = new Map(this.handlers);
     for (const [tag, h] of Object.entries(handlers)) {
       if (h) merged.set(tag, { async: false, fn: h as AnySyncHandler });
@@ -390,7 +429,8 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   handleAllAsync<H extends AsyncHandlers<E>>(
     handlers: H,
   ): Program<
-    Exclude<E, { tag: HandledTags<H> }> | (Exclude<H[keyof H], undefined> extends never ? never : AwaitEffect),
+    | Exclude<E, { tag: HandledTags<H> }>
+    | (Exclude<H[keyof H], undefined> extends never ? never : AwaitEffect),
     R | CancelOfHandler<H[keyof H]>,
     Args
   > {
@@ -455,7 +495,11 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * An unhandled effect also stops the program in the same way, and the
    * promise then rejects with `UnhandledEffectError`.
    */
-  async runAsyncWith(this: Program<AwaitEffect, R, Args>, options: RunOptions, ...args: Args): Promise<R> {
+  async runAsyncWith(
+    this: Program<AwaitEffect, R, Args>,
+    options: RunOptions,
+    ...args: Args
+  ): Promise<R> {
     const signal = options.signal ?? NEVER_ABORTED;
     if (signal.aborted) throw new CancelledError(signal.reason);
     const it = this.iterate(args);
@@ -468,7 +512,12 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       try {
         return move();
       } catch (error) {
-        if (stopped) throw new SuppressedError(error, stopped.error, "cleanup failed after the run stopped");
+        if (stopped)
+          throw new SuppressedError(
+            error,
+            stopped.error,
+            "cleanup failed after the run stopped",
+          );
         throw error;
       }
     };
@@ -492,9 +541,14 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       }
       // The driver knows that the program unwinds, because it called
       // `return()` itself. So that is when the shield goes up.
-      const settled = await settleOrAbort(eff.payload as AwaitThunk, stopped ? NEVER_ABORTED : signal);
-      if (settled.kind === "aborted") step = stop(new CancelledError(signal.reason));
-      else if (settled.kind === "throw") step = advance(() => it.throw(settled.value));
+      const settled = await settleOrAbort(
+        eff.payload as AwaitThunk,
+        stopped ? NEVER_ABORTED : signal,
+      );
+      if (settled.kind === "aborted")
+        step = stop(new CancelledError(signal.reason));
+      else if (settled.kind === "throw")
+        step = advance(() => it.throw(settled.value));
       else step = advance(() => it.next(settled.value));
     }
     if (stopped) throw stopped.error;
@@ -515,7 +569,9 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * it upward as an Await effect and let the outermost driver await it — the
    * answer comes back through `yield` like any forwarded effect.
    */
-  private *iterate(args: readonly unknown[]): Generator<AnyEffect, unknown, unknown> {
+  private *iterate(
+    args: readonly unknown[],
+  ): Generator<AnyEffect, unknown, unknown> {
     const it = this.body(...(this.boundArgs ?? args));
     const frame = Symbol("frame");
     let done = false;
@@ -524,7 +580,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       while (!step.done) {
         const outcome = yield* this.perform(step.value, frame);
         if (outcome.kind === "cancel") return outcome.value; // `finally` stops the program
-        step = outcome.kind === "throw" ? it.throw(outcome.value) : it.next(outcome.value);
+        step =
+          outcome.kind === "throw"
+            ? it.throw(outcome.value)
+            : it.next(outcome.value);
       }
       done = true;
       return step.value;
@@ -544,7 +603,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * current `finally` block with one more `return()`. That is the same thing
    * that a cancel does in the main loop. The first cancel value stays the result.
    */
-  private *unwind(it: Generator<AnyEffect, unknown, unknown>, frame: symbol): Generator<AnyEffect, void, unknown> {
+  private *unwind(
+    it: Generator<AnyEffect, unknown, unknown>,
+    frame: symbol,
+  ): Generator<AnyEffect, void, unknown> {
     let step = it.return(undefined);
     while (!step.done) {
       let outcome: Outcome;
@@ -558,7 +620,11 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
         if (yielded) yield* this.unwind(it, frame);
       }
       if (outcome.kind === "cancel") step = it.return(undefined);
-      else step = outcome.kind === "throw" ? it.throw(outcome.value) : it.next(outcome.value);
+      else
+        step =
+          outcome.kind === "throw"
+            ? it.throw(outcome.value)
+            : it.next(outcome.value);
     }
   }
 
@@ -569,15 +635,20 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * throw an error into it (`throw`), or stop it (`cancel`). An effect that
    * has no handler here goes to the enclosing driver, and its answer comes back.
    */
-  private *perform(eff: AnyEffect, frame: symbol): Generator<AnyEffect, Outcome, unknown> {
+  private *perform(
+    eff: AnyEffect,
+    frame: symbol,
+  ): Generator<AnyEffect, Outcome, unknown> {
     if (eff.tag === CAPTURE_HANDLERS_TAG) {
       const collected = eff.payload as Map<string, BoundHandler>;
       for (const [tag, entry] of this.handlers) {
-        if (tag !== CANCEL_FRAME_TAG && !collected.has(tag)) collected.set(tag, { entry, frame });
+        if (tag !== CANCEL_FRAME_TAG && !collected.has(tag))
+          collected.set(tag, { entry, frame });
       }
       if (this.inherited) {
         for (const [tag, bound] of this.inherited) {
-          if (tag !== CANCEL_FRAME_TAG && !collected.has(tag)) collected.set(tag, bound);
+          if (tag !== CANCEL_FRAME_TAG && !collected.has(tag))
+            collected.set(tag, bound);
         }
       }
       return { kind: "next", value: yield eff };
@@ -596,7 +667,9 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       if (entry.async) {
         // Yield as a lazy Await thunk so the driver passes its AbortSignal and
         // skips invoking the handler if the signal has already aborted.
-        ctl = (yield awaitP((signal) => entry.fn(eff.payload, signal))) as Control<unknown, unknown>;
+        ctl = (yield awaitP((signal) =>
+          entry.fn(eff.payload, signal),
+        )) as Control<unknown, unknown>;
       } else {
         ctl = entry.fn(eff.payload);
       }
@@ -607,7 +680,9 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     }
     if (isPromiseLike(ctl)) {
       Promise.resolve(ctl).then(undefined, () => {});
-      throw new TypeError(`Handler for "${eff.tag}" returned a Promise; use handleAsync() instead of handle()`);
+      throw new TypeError(
+        `Handler for "${eff.tag}" returned a Promise; use handleAsync() instead of handle()`,
+      );
     }
     if (ctl.kind === "cancel") {
       if (bound) yield* cancelToFrame(bound.frame, ctl.value);
@@ -621,7 +696,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
  * Wrap `prog` so any effect it does not handle itself falls back to `env`.
  * Cancels from handlers in `env` route back to their original owning frame.
  */
-export function withHandlerEnv<R>(prog: Program<AnyEffect, R, []>, env: HandlerEnv): Program<AnyEffect, R, []> {
+export function withHandlerEnv<R>(
+  prog: Program<AnyEffect, R, []>,
+  env: HandlerEnv,
+): Program<AnyEffect, R, []> {
   return new Program(
     function* () {
       return yield* prog;
@@ -637,13 +715,18 @@ export function withHandlerEnv<R>(prog: Program<AnyEffect, R, []>, env: HandlerE
  * cleanly (running its `finally` blocks, skipping its `catch` blocks) and
  * returning a `CancelToFrame` box so the caller can forward it upward.
  */
-export function catchExternalCancel<R>(prog: Program<AnyEffect, R, []>): Program<AnyEffect, R | CancelToFrame, []> {
+export function catchExternalCancel<R>(
+  prog: Program<AnyEffect, R, []>,
+): Program<AnyEffect, R | CancelToFrame, []> {
   return new Program<AnyEffect, R | CancelToFrame>(function* () {
     return yield* prog;
-  }).handle({ tag: CANCEL_FRAME_TAG } as { readonly tag: string }, (payload) => {
-    const { frame, value } = payload as CancelFramePayload;
-    return cancel(new CancelToFrame(frame, value));
-  });
+  }).handle(
+    { tag: CANCEL_FRAME_TAG } as { readonly tag: string },
+    (payload) => {
+      const { frame, value } = payload as CancelFramePayload;
+      return cancel(new CancelToFrame(frame, value));
+    },
+  );
 }
 
 /** Options of `runAsyncWith`. */
@@ -657,7 +740,6 @@ type Outcome =
   | { readonly kind: "next"; readonly value: unknown }
   | { readonly kind: "throw"; readonly value: unknown }
   | Cancel<unknown>;
-
 
 export class UnhandledEffectError extends Error {
   constructor(readonly effect: AnyEffect) {

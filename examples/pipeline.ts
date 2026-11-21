@@ -10,8 +10,17 @@
  *
  * Run: bun examples/pipeline.ts
  */
-import { CLOSED, Channel, defer, scoped, sleep, spawn, use } from "../src/concurrency/index.ts";
-import { awaitP, effect, program, resume } from "../src/effect.ts";
+import { CLOSED, Channel, sleep } from "@saunos/effects/concurrency";
+import {
+  awaitP,
+  defer,
+  effect,
+  program,
+  resume,
+  scoped,
+  spawn,
+  use,
+} from "@saunos/effects/effects";
 
 /** Report progress. Attached with `.handle(Log, ...)` when running the pipeline. */
 const Log = effect("Log")<string>();
@@ -32,7 +41,9 @@ const produce = (queue: Channel<number>) =>
   program(function* () {
     try {
       while (true) {
-        yield* awaitP((signal) => queue.send(stats.sent, signal).then((ok) => ok && void stats.sent++));
+        yield* awaitP((signal) =>
+          queue.send(stats.sent, signal).then((ok) => ok && void stats.sent++),
+        );
       }
     } finally {
       // Cleanup can perform effects, also after a cancel.
@@ -67,10 +78,14 @@ const pipeline = scoped("pipeline", function* () {
   return consumer;
 });
 
-const consumer = await pipeline.handle(Log, (line) => (console.log(line), resume())).runAsync();
+const consumer = await pipeline
+  .handle(Log, (line) => (console.log(line), resume()))
+  .runAsync();
 const sent = stats.sent;
 const seen = await consumer.result;
 const lost = sent - seen.length;
 const inOrder = seen.every((value, i) => value === i);
-console.log(`sent ${sent}, received ${seen.length}, lost ${lost}, in order: ${inOrder}`);
+console.log(
+  `sent ${sent}, received ${seen.length}, lost ${lost}, in order: ${inOrder}`,
+);
 if (lost !== 0 || !inOrder) process.exit(1);

@@ -1,4 +1,4 @@
-import { cancel, effect, program, resume } from "@saunos/effects/effect";
+import { cancel, effect, program, resume } from "@saunos/effects/effects";
 
 // 1. Declare effects: tag, payload type, resume type.
 const Log = effect("Log")<string>();
@@ -32,7 +32,13 @@ const real = await readConfig
     Log: (msg) => (console.log(`[log] ${msg}`), resume()),
     Cancel: (reason) => cancel(`cancelled: ${reason}`),
   })
-  .handleAsync(FileRead, async (path) => resume(await Bun.file(path).text().catch(() => "")))
+  .handleAsync(FileRead, async (path) =>
+    resume(
+      await Bun.file(path)
+        .text()
+        .catch(() => ""),
+    ),
+  )
   .runAsync();
 
 console.log("async result:", real);

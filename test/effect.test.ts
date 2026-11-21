@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { Await, CancelledError, awaitP, cancel, currentSignal, effect, program, resume } from "../src/effect.ts";
+import { CancelledError } from "../src/concurrency/scope.ts";
+import {
+  Await,
+  awaitP,
+  cancel,
+  currentSignal,
+  effect,
+  program,
+  resume,
+} from "../src/effects/effect.ts";
 
 const Ask = effect("Ask")<string, number>();
 const Log = effect("Log")<string>();
@@ -42,7 +51,9 @@ test("cancel short-circuits and runs finally", () => {
       cleaned = true;
     }
   });
-  const result: string = prog.handle(Fail, (msg) => cancel(`failed: ${msg}`)).run();
+  const result: string = prog
+    .handle(Fail, (msg) => cancel(`failed: ${msg}`))
+    .run();
   expect(result).toBe("failed: boom");
   expect(cleaned).toBe(true);
 });
@@ -93,14 +104,18 @@ test("handleAllAsync handles multiple async effects", async () => {
 });
 
 test("async handler under sync run is a type error (and throws)", () => {
-  const prog = greet.handleAsync(Ask, async () => resume(1)).handle(Log, () => resume());
+  const prog = greet
+    .handleAsync(Ask, async () => resume(1))
+    .handle(Log, () => resume());
   // @ts-expect-error — async handler adds AwaitEffect, so only runAsync() is allowed.
   expect(() => prog.run()).toThrow(/runAsync/);
 });
 
 test("passing an async handler to sync handle() is a type error (and throws TypeError at runtime)", () => {
   // @ts-expect-error — handle() only accepts synchronous handlers; use handleAsync().
-  const prog = greet.handle(Ask, async () => resume(1)).handle(Log, () => resume());
+  const prog = greet
+    .handle(Ask, async () => resume(1))
+    .handle(Log, () => resume());
   expect(() => (prog as any).run()).toThrow(TypeError);
 });
 
@@ -163,7 +178,9 @@ test("nested program with async handler works under runAsync", async () => {
     const x = yield* inner;
     return x + 1;
   });
-  const result = await outer.handle(Log, (m) => (logs.push(m), resume())).runAsync();
+  const result = await outer
+    .handle(Log, (m) => (logs.push(m), resume()))
+    .runAsync();
   expect(result).toBe(9);
   expect(logs).toEqual(["age is 4"]);
 });
@@ -184,7 +201,9 @@ test("nested async handler can cancel and reject", async () => {
       return (e as Error).message;
     }
   });
-  expect(await failing.handle(Log, () => resume()).runAsync()).toBe("lookup failed");
+  expect(await failing.handle(Log, () => resume()).runAsync()).toBe(
+    "lookup failed",
+  );
 });
 
 test("outer cancel runs nested program's finally", () => {
@@ -279,7 +298,9 @@ test("nested programs with arguments via .with()", () => {
     const b = yield* askTwice.with("hello", 1);
     return a + b;
   });
-  const result: number = parent.handle(Log, (m) => (logs.push(m), resume())).run("Martin");
+  const result: number = parent
+    .handle(Log, (m) => (logs.push(m), resume()))
+    .run("Martin");
   expect(result).toBe(17);
   expect(logs).toEqual(["sum=12", "sum=5"]);
 });
@@ -371,7 +392,11 @@ test("nested finally blocks run innermost first, and their effects reach the out
 
 describe("cancelling a run with an AbortSignal", () => {
   const forever = (signal: AbortSignal) =>
-    new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    new Promise<never>((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      }),
+    );
 
   test("an abort during an await stops the run, runs finally, and rejects with CancelledError", async () => {
     const order: string[] = [];
@@ -402,7 +427,9 @@ describe("cancelling a run with an AbortSignal", () => {
       started = true;
       return yield* awaitP(() => Promise.resolve(1));
     });
-    const error = await prog.runAsyncWith({ signal: AbortSignal.abort("early") }).catch((e) => e);
+    const error = await prog
+      .runAsyncWith({ signal: AbortSignal.abort("early") })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(CancelledError);
     expect(error.reason).toBe("early");
     expect(started).toBe(false);
@@ -438,7 +465,9 @@ describe("cancelling a run with an AbortSignal", () => {
         throw new Error("cleanup failed");
       }
     });
-    const error = await prog.runAsyncWith({ signal: AbortSignal.timeout(5) }).catch((e) => e);
+    const error = await prog
+      .runAsyncWith({ signal: AbortSignal.timeout(5) })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(SuppressedError);
     expect(error.error.message).toBe("cleanup failed");
     expect(error.suppressed).toBeInstanceOf(CancelledError);
@@ -446,9 +475,13 @@ describe("cancelling a run with an AbortSignal", () => {
 
   test("a late rejection of the abandoned work is not an unhandled rejection", async () => {
     const prog = program(function* () {
-      yield* awaitP(() => Bun.sleep(5).then(() => Promise.reject(new Error("late"))));
+      yield* awaitP(() =>
+        Bun.sleep(5).then(() => Promise.reject(new Error("late"))),
+      );
     });
-    expect(prog.runAsyncWith({ signal: AbortSignal.timeout(1) })).rejects.toBeInstanceOf(CancelledError);
+    expect(
+      prog.runAsyncWith({ signal: AbortSignal.timeout(1) }),
+    ).rejects.toBeInstanceOf(CancelledError);
     await Bun.sleep(20); // bun test fails the run on an unhandled rejection
   });
 
@@ -493,7 +526,9 @@ describe("cancelling a run with an AbortSignal", () => {
       await Bun.sleep(1);
       throw new Error("should never run");
     });
-    const error = await prog.runAsyncWith({ signal: controller.signal }).catch((e) => e);
+    const error = await prog
+      .runAsyncWith({ signal: controller.signal })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(CancelledError);
     expect(error.reason).toBe("sync");
     expect(started).toBe(false);
@@ -531,7 +566,9 @@ describe("cancelling a run with an AbortSignal", () => {
       await Bun.sleep(5);
       throw new Error("late handler failure");
     });
-    const error = await prog.runAsyncWith({ signal: AbortSignal.timeout(1) }).catch((e) => e);
+    const error = await prog
+      .runAsyncWith({ signal: AbortSignal.timeout(1) })
+      .catch((e) => e);
     expect(error).toBeInstanceOf(CancelledError);
     await Bun.sleep(20); // bun test fails the run on an unhandled rejection
   });
@@ -559,6 +596,8 @@ describe("cancelling a run with an AbortSignal", () => {
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), {
+      once: true,
+    });
   });
 }
