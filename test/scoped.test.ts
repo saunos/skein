@@ -704,12 +704,9 @@ describe("scoped: handlers via .handle()", () => {
     const left: Left[] = ["Log", "Ask", "eff/Await"];
     // @ts-expect-error — the scope effects are handled by scoped.
     const use_: Left = "eff/scope/use";
+    const handledP = p.handle(Log, () => resume()).handle(Ask, () => resume(1));
     // @ts-expect-error — the program is async: run() needs E = never.
-    () =>
-      p
-        .handle(Log, () => resume())
-        .handle(Ask, () => resume(1))
-        .run();
+    () => handledP.run();
     const ok: () => Promise<number> = () =>
       p
         .handle(Log, () => resume())

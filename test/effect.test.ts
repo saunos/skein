@@ -112,8 +112,8 @@ test("async handler under sync run is a type error (and throws)", () => {
 });
 
 test("passing an async handler to sync handle() is a type error (and throws TypeError at runtime)", () => {
-  // @ts-expect-error — handle() only accepts synchronous handlers; use handleAsync().
   const prog = greet
+    // @ts-expect-error — handle() only accepts synchronous handlers; use handleAsync().
     .handle(Ask, async () => resume(1))
     .handle(Log, () => resume());
   expect(() => (prog as any).run()).toThrow(TypeError);
