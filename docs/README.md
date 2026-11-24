@@ -1,6 +1,6 @@
-# @saunos/effects Documentation
+# @saunos/skein Documentation
 
-`@saunos/effects` is a lightweight TypeScript library combining **algebraic effects on generators** with **structured concurrency** built on `AbortSignal` and explicit resource management (`using` / `await using`).
+`@saunos/skein` is a lightweight TypeScript library combining **algebraic effects on generators** with **structured concurrency** built on `AbortSignal` and explicit resource management (`using` / `await using`).
 
 ## Package Entry Points
 
@@ -8,8 +8,8 @@ The package exposes two entry points (plus `src/index.ts` re-exporting both inte
 
 | Import path | Purpose |
 | --- | --- |
-| `@saunos/effects/effects` | Algebraic effects (`effect`, `program`, `resume`, `cancel`, `promise`) and structured concurrency effects (`scoped`, `spawn`, `join`, `use`, `defer`, `child`). |
-| `@saunos/effects/concurrency` | Standalone structured concurrency primitives: `Scope`, `Task`, bounded `Channel` / `CLOSED`, `sleep`, `onAbort`, `hold`, and `CancelledError`. |
+| `@saunos/skein/effects` | Algebraic effects (`effect`, `program`, `resume`, `cancel`, `promise`) and structured concurrency effects (`scoped`, `spawn`, `join`, `use`, `defer`, `child`). |
+| `@saunos/skein/concurrency` | Standalone structured concurrency primitives: `Scope`, `Task`, bounded `Channel` / `CLOSED`, `sleep`, `onAbort`, `hold`, and `CancelledError`. |
 
 ### Dependency Direction
 
@@ -36,7 +36,7 @@ flowchart LR
 | [Structured Concurrency](./concurrency.md) | `Scope` as a LIFO task & resource stack, `Task`, fail-fast error propagation, bounded `Channel`, and `AbortSignal` helpers. |
 | [Scoped Effects](./scoped.md) | Combining effects with structured concurrency via `scoped`, effect bubbling, handler inheritance, cross-task `cancel`, and `child` handles. |
 | [Cancellation & Internals](./cancellation-and-internals.md) | `AbortSignal` racing, shielded cleanup, `SuppressedError` rules, generator unwinding, cross-task cancel routing, and type-level design. |
-| [API Reference](./api.md) | Complete signatures and behavior for `@saunos/effects/effects` and `@saunos/effects/concurrency`. |
+| [API Reference](./api.md) | Complete signatures and behavior for `@saunos/skein/effects` and `@saunos/skein/concurrency`. |
 | [Interactive Visualizer](./vis/index.html) | Standalone browser visualization of effects, scopes, channels, and cancellation flows. |
 
 ## Quick Start
@@ -53,7 +53,7 @@ bun examples/pipeline.ts  # graceful producer/consumer shutdown with scoped
 ### Minimal Example
 
 ```ts
-import { cancel, effect, program, resume } from "@saunos/effects/effects";
+import { cancel, effect, program, resume } from "@saunos/skein/effects";
 
 const Log = effect("Log")<string>();
 const ReadConfig = effect("ReadConfig")<string, string>();

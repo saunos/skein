@@ -1,6 +1,6 @@
 # Structured Concurrency
 
-`@saunos/effects/concurrency` provides standalone structured concurrency built on standard `AbortSignal` and TC39 explicit resource management (`using` / `await using` and `AsyncDisposableStack`). It has no dependency on `@saunos/effects/effects` and can be used directly in plain `async`/`await` code.
+`@saunos/skein/concurrency` provides standalone structured concurrency built on standard `AbortSignal` and TC39 explicit resource management (`using` / `await using` and `AsyncDisposableStack`). It has no dependency on `@saunos/skein/effects` and can be used directly in plain `async`/`await` code.
 
 ## Core Principle
 
@@ -15,7 +15,7 @@ Cancellation is **cooperative**: each task receives an `AbortSignal` (`task.sign
 A `Scope` owns an `AsyncDisposableStack`. Every task, child scope, resource, and cleanup callback registered on the scope is pushed onto that single stack.
 
 ```ts
-import { Channel, Scope, sleep } from "@saunos/effects/concurrency";
+import { Channel, Scope, sleep } from "@saunos/skein/concurrency";
 
 {
   await using scope = new Scope("pipeline");
@@ -92,7 +92,7 @@ When a spawned task finishes early, the scope clears its reference to the `Task`
 `Channel<T>` is a bounded async FIFO queue (Go-style channel) with backpressure and `AbortSignal` cancellation.
 
 ```ts
-import { CLOSED, Channel } from "@saunos/effects/concurrency";
+import { CLOSED, Channel } from "@saunos/skein/concurrency";
 
 using ch = new Channel<string>(4); // closes automatically at end of block
 

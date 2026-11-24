@@ -1,6 +1,6 @@
 # API Reference
 
-## `@saunos/effects/effects`
+## `@saunos/skein/effects`
 
 Public exports from [`src/effects/index.ts`](../src/effects/index.ts).
 
@@ -28,11 +28,11 @@ Returns `Cancel<C>`. Tells the driver to unwind the generator (running `finally`
 
 #### `promise<T>(start: (signal: AbortSignal) => PromiseLike<T>): AwaitEffect<T>`
 
-Yields an `AwaitEffect<T>` (`tag: "eff/Await"`). Invoked lazily by `runAsync()` / `runAsyncWith()` with the run's `AbortSignal` (or a non-aborting signal during shielded cleanup).
+Yields an `AwaitEffect<T>` (`tag: "skein/Await"`). Invoked lazily by `runAsync()` / `runAsyncWith()` with the run's `AbortSignal` (or a non-aborting signal during shielded cleanup).
 
 ### `Program<E, R, Args>`
 
-Exported as `type Program` from `@saunos/effects/effects` (construct via `program(...)` or `scoped(...)`). Every builder method returns a new immutable `Program`.
+Exported as `type Program` from `@saunos/skein/effects` (construct via `program(...)` or `scoped(...)`). Every builder method returns a new immutable `Program`.
 
 | Method | Signature / Behavior |
 | --- | --- |
@@ -57,21 +57,21 @@ Exported as `type Program` from `@saunos/effects/effects` (construct via `progra
 | `defer` | `defer(onDispose: () => PromiseLike<void> \| void): DeferEffect` | Pushes a cleanup callback onto the scope's LIFO disposal stack; resumes with `void`. |
 | `child` | `child<E extends AnyEffect = never>(name: string): ChildEffect<E>` | Creates a nested child scope for imperative code; resumes with `ScopeHandle<E>`. |
 
-### Exported Types (`@saunos/effects/effects`)
+### Exported Types (`@saunos/skein/effects`)
 
 - `Program<E, R, Args>`
 - `SpawnRequest<E, R>` — `{ readonly name: string; readonly program: Program<E, R, []> }`
-- `SpawnEffect<E, R>` — `Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>>`
-- `UseEffect<T>` — `Effect<"eff/scope/use", T, T>`
-- `DeferEffect` — `Effect<"eff/scope/defer", () => PromiseLike<void> | void, void>`
-- `ChildEffect<E>` — `Effect<"eff/scope/child", string, ScopeHandle<E>>`
+- `SpawnEffect<E, R>` — `Effect<"skein/scope/spawn", SpawnRequest<E, R>, Task<R>>`
+- `UseEffect<T>` — `Effect<"skein/scope/use", T, T>`
+- `DeferEffect` — `Effect<"skein/scope/defer", () => PromiseLike<void> | void, void>`
+- `ChildEffect<E>` — `Effect<"skein/scope/child", string, ScopeHandle<E>>`
 - `ScopeEffectOf<E>` — union of scope effects bounded to `E`
 - `ScopeEffect` — `ScopeEffectOf<any>`
 - `ScopeHandle<E>` — `{ readonly name: string; readonly signal: AbortSignal; spawn<R>(program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; cancel(reason?: unknown): void }`
 
 ---
 
-## `@saunos/effects/concurrency`
+## `@saunos/skein/concurrency`
 
 Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
 
@@ -135,7 +135,7 @@ Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
 
 Additional utilities defined in [`src/effects/effect.ts`](../src/effects/effect.ts) (not re-exported from `src/effects/index.ts`):
 
-- `Await: { readonly tag: "eff/Await" }` — effect tag token for intercepting all awaits via `.handle(Await, ...)`.
+- `Await: { readonly tag: "skein/Await" }` — effect tag token for intercepting all awaits via `.handle(Await, ...)`.
 - `currentSignal(): AwaitEffect<AbortSignal>` — reads the active run's `AbortSignal`.
 - `UnhandledEffectError` — `Error` subclass with `readonly effect: AnyEffect`, thrown when an unhandled effect escapes `.run()` or `.runAsync*()`.
 - Type utilities: `Effect`, `AnyEffect`, `EffectDef`, `PayloadOf`, `ResumeOf`, `Resume`, `Cancel`, `Control`, `AwaitEffect`, `AwaitThunk`, `Handler`, `AsyncHandler`, `Handlers`, `AsyncHandlers`, `CancelOfHandler`, `RunOptions`.

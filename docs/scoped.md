@@ -1,11 +1,11 @@
 # Scoped Effects
 
-`scoped` bridges algebraic effects (`@saunos/effects/effects`) with structured concurrency (`@saunos/effects/concurrency`). Instead of managing a `Scope` imperatively, a generator program yields scope operations (`spawn`, `join`, `use`, `defer`, `child`) as effects, and `scoped(name, body)` interprets them with a fresh `Scope` on each run.
+`scoped` bridges algebraic effects (`@saunos/skein/effects`) with structured concurrency (`@saunos/skein/concurrency`). Instead of managing a `Scope` imperatively, a generator program yields scope operations (`spawn`, `join`, `use`, `defer`, `child`) as effects, and `scoped(name, body)` interprets them with a fresh `Scope` on each run.
 
 ## Overview
 
 ```ts
-import { CLOSED, Channel, sleep } from "@saunos/effects/concurrency";
+import { CLOSED, Channel, sleep } from "@saunos/skein/concurrency";
 import {
   promise,
   defer,
@@ -15,7 +15,7 @@ import {
   scoped,
   spawn,
   use,
-} from "@saunos/effects/effects";
+} from "@saunos/skein/effects";
 
 const Log = effect("Log")<string>();
 
@@ -41,7 +41,7 @@ Because `scoped` manages async scope disposal, the returned `Program` always inc
 
 ## Scope Effects
 
-All five helpers are exported from `@saunos/effects/effects`:
+All five helpers are exported from `@saunos/skein/effects`:
 
 | Helper | Yields | Resumes with | Behavior |
 | --- | --- | --- | --- |
@@ -62,7 +62,7 @@ The type of `scoped(name, body)` (or `scoped(body)`) computes `ScopedEffects<E>`
 - Every effect yielded by `body`, **plus**
 - Every effect yielded by any `Program` passed to `spawn(...)`, **plus**
 - Every effect declared on `child<E>(name)` (recursively if spawned programs themselves spawn more tasks),
-- **Minus** all internal scope effects (`eff/scope/*`), **plus** `AwaitEffect`.
+- **Minus** all internal scope effects (`skein/scope/*`), **plus** `AwaitEffect`.
 
 If a spawned task yields `Log`, then `scoped(...)` requires a `Log` handler before `.runAsync()` will type-check.
 

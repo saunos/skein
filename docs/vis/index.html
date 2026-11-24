@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>@saunos/effects — Interactive Visualizer</title>
+    <title>@saunos/skein — Interactive Visualizer</title>
     <style>
       :root {
         --bg: #090d16;
@@ -1716,11 +1716,11 @@
                 tag: "lazy thunk",
                 kind: "effect",
                 explanation:
-                  "Generators are always synchronous. `.handleAsync()` strips `Fetch` from `E` and adds `AwaitEffect` (`eff/Await`). Calling `.run()` is now a compile error — you must use `.runAsync()` or `.runAsyncWith()`.",
+                  "Generators are always synchronous. `.handleAsync()` strips `Fetch` from `E` and adds `AwaitEffect` (`skein/Await`). Calling `.run()` is now a compile error — you must use `.runAsync()` or `.runAsyncWith()`.",
                 line: 12,
                 typestate: {
                   expr: "prog.handleAsync(Fetch, ...)",
-                  remaining: ["eff/Await"],
+                  remaining: ["skein/Await"],
                   handled: ["Fetch"],
                   returnType: "Promise<string>",
                   runnableWith: ".runAsync() / .runAsyncWith()",
@@ -1763,7 +1763,7 @@
                 line: 16,
                 typestate: {
                   expr: "stopped = { error: CancelledError('timeout') }",
-                  remaining: ["eff/Await"],
+                  remaining: ["skein/Await"],
                   handled: ["Fetch"],
                   returnType: "Promise<string>",
                   runnableWith: ".runAsync() / .runAsyncWith()",
@@ -1806,7 +1806,7 @@
                 line: 7,
                 typestate: {
                   expr: "settleOrAbort(flushLogs, NEVER_ABORTED)",
-                  remaining: ["eff/Await"],
+                  remaining: ["skein/Await"],
                   handled: ["Fetch"],
                   returnType: "Promise<string>",
                   runnableWith: ".runAsync() / .runAsyncWith()",
@@ -1848,7 +1848,7 @@
                 line: 16,
                 typestate: {
                   expr: "Promise rejects → CancelledError('timeout')",
-                  remaining: ["eff/Await"],
+                  remaining: ["skein/Await"],
                   handled: ["Fetch"],
                   returnType: "Promise<string>",
                   runnableWith: ".runAsync() / .runAsyncWith()",
@@ -2366,16 +2366,16 @@
             steps: [
               {
                 title: "`scoped()` calls `yield* captureHandlers()` on entry",
-                tag: "eff/CaptureHandlers",
+                tag: "skein/CaptureHandlers",
                 kind: "effect",
                 explanation:
-                  "Every enclosing `Program.perform` adds its handlers (with its unique `frame` symbol, innermost wins) into a Map. `scoped()` filters out `eff/Await` and outer `eff/scope/*` so nested scopes don't leak internal handlers.",
+                  "Every enclosing `Program.perform` adds its handlers (with its unique `frame` symbol, innermost wins) into a Map. `scoped()` filters out `skein/Await` and outer `skein/scope/*` so nested scopes don't leak internal handlers.",
                 line: 1,
                 env: [
                   { tag: "Log", owner: "outer frame #1", state: "captured" },
-                  { tag: "eff/Await", owner: "driver", state: "filtered" },
+                  { tag: "skein/Await", owner: "driver", state: "filtered" },
                   {
-                    tag: "eff/scope/*",
+                    tag: "skein/scope/*",
                     owner: "outer scope",
                     state: "filtered",
                   },
@@ -2443,7 +2443,7 @@
                     state: "captured",
                   },
                   {
-                    tag: "eff/scope/*",
+                    tag: "skein/scope/*",
                     owner: 'this scope ("workers")',
                     state: "local",
                   },
@@ -2773,7 +2773,7 @@
                 tag: "CancelToFrame",
                 kind: "cancel",
                 explanation:
-                  "Inside `apiWorker`, `eff/CancelFrame` bubbles to `catchExternalCancel` at the root of `runTask()`. That handler calls `cancel(new CancelToFrame(#auth, '401'))` — so `apiWorker`'s `catch` on line 6 is SKIPPED, its `finally` on line 7 RUNS, and `runTask` rethrows the `CancelToFrame` box into `scope`!",
+                  "Inside `apiWorker`, `skein/CancelFrame` bubbles to `catchExternalCancel` at the root of `runTask()`. That handler calls `cancel(new CancelToFrame(#auth, '401'))` — so `apiWorker`'s `catch` on line 6 is SKIPPED, its `finally` on line 7 RUNS, and `runTask` rethrows the `CancelToFrame` box into `scope`!",
                 line: 7,
                 env: [
                   {
@@ -3271,7 +3271,7 @@
             <div style="margin-bottom:6px;color:#cbd5e1">${esc(ts.expr)}</div>
             <div>
               ${ts.handled.map((h) => `<span class="type-chip handled">${esc(h)}</span>`).join("")}
-              ${ts.remaining.length === 0 ? `<span class="type-chip ready">E = never</span>` : ts.remaining.map((r) => `<span class="type-chip ${r === "eff/Await" ? "await" : "unhandled"}">${esc(r)}</span>`).join("")}
+              ${ts.remaining.length === 0 ? `<span class="type-chip ready">E = never</span>` : ts.remaining.map((r) => `<span class="type-chip ${r === "skein/Await" ? "await" : "unhandled"}">${esc(r)}</span>`).join("")}
               <span class="type-chip" style="background:rgba(255,255,255,0.06);color:#e2e8f0">R = ${esc(ts.returnType)}</span>
             </div>
             <div style="margin-top:6px;font-size:11.5px;color:#94a3b8">Gate: <code>${esc(ts.runnableWith)}</code></div>
@@ -3548,7 +3548,7 @@
       <header class="topbar">
         <div class="brand">
           <div class="brand-title">
-            <span>@saunos/effects</span>
+            <span>@saunos/skein</span>
             <span class="brand-badge">Interactive Architecture Visualizer</span>
           </div>
           <div class="brand-sub">Algebraic effects on generators + structured concurrency scopes on AsyncDisposableStack</div>

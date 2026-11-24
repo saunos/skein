@@ -1,6 +1,6 @@
 # Algebraic Effects
 
-`@saunos/effects/effects` implements algebraic effects in TypeScript using synchronous generators, modelled on [corophage](https://corophage.rs/).
+`@saunos/skein/effects` implements algebraic effects in TypeScript using synchronous generators, modelled on [corophage](https://corophage.rs/).
 
 ## Mental Model
 
@@ -18,7 +18,7 @@ TypeScript infers a generator's yielded union automatically, so `Program<E, R, A
 Use `effect(tag)<Payload, Resume>()` to declare an effect constructor:
 
 ```ts
-import { effect } from "@saunos/effects/effects";
+import { effect } from "@saunos/skein/effects";
 
 const Ask = effect("Ask")<string, number>();   // payload: string, resumes with: number
 const Log = effect("Log")<string>();           // payload: string, resumes with: void
@@ -37,7 +37,7 @@ Why is `effect` curried? TypeScript does not support partial type-argument infer
 Wrap a generator function with `program(...)`:
 
 ```ts
-import { effect, program, resume } from "@saunos/effects/effects";
+import { effect, program, resume } from "@saunos/skein/effects";
 
 const Ask = effect("Ask")<string, number>();
 const Log = effect("Log")<string>();
@@ -91,7 +91,7 @@ const doubled = greet
 `cancel(value)` aborts the program and returns `value` as the result of the run, widening the program's return type from `R` to `R | typeof value`:
 
 ```ts
-import { cancel, effect, program, resume } from "@saunos/effects/effects";
+import { cancel, effect, program, resume } from "@saunos/skein/effects";
 
 const Fail = effect("Fail")<string, never>();
 const Log = effect("Log")<string>();
@@ -183,14 +183,14 @@ const parent = program(function* (name: string) {
 
 ## Async Effects & Handlers
 
-Programs are **always synchronous generators** (`function*`, never `async function*`). Waiting on asynchronous work is modeled as an effect (`AwaitEffect`, tag `"eff/Await"`).
+Programs are **always synchronous generators** (`function*`, never `async function*`). Waiting on asynchronous work is modeled as an effect (`AwaitEffect`, tag `"skein/Await"`).
 
 ### `promise`
 
 Use `promise` to await a promise inside a program:
 
 ```ts
-import { promise, program } from "@saunos/effects/effects";
+import { promise, program } from "@saunos/skein/effects";
 
 const fetchStatus = program(function* (url: string) {
   const res = yield* promise((signal) => fetch(url, { signal }));
@@ -211,7 +211,7 @@ const status = await fetchStatus.runAsync("https://example.com");
 Use `.handleAsync()` or `.handleAllAsync()` whenever a handler performs async work:
 
 ```ts
-import { effect, program, resume } from "@saunos/effects/effects";
+import { effect, program, resume } from "@saunos/skein/effects";
 
 const Fetch = effect("Fetch")<string, Response>();
 

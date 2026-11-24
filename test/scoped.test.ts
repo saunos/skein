@@ -701,9 +701,9 @@ describe("scoped: handlers via .handle()", () => {
       return 1;
     });
     type Left = EffectsOf<typeof p>["tag"];
-    const left: Left[] = ["Log", "Ask", "eff/Await"];
+    const left: Left[] = ["Log", "Ask", "skein/Await"];
     // @ts-expect-error — the scope effects are handled by scoped.
-    const use_: Left = "eff/scope/use";
+    const use_: Left = "skein/scope/use";
     const handledP = p.handle(Log, () => resume()).handle(Ask, () => resume(1));
     // @ts-expect-error — the program is async: run() needs E = never.
     () => handledP.run();

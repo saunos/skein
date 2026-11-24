@@ -10,7 +10,7 @@
  *
  * Run: bun examples/pipeline.ts
  */
-import { CLOSED, Channel, sleep } from "@saunos/effects/concurrency";
+import { CLOSED, Channel, sleep } from "@saunos/skein/concurrency";
 import {
   promise,
   defer,
@@ -20,7 +20,7 @@ import {
   scoped,
   spawn,
   use,
-} from "@saunos/effects/effects";
+} from "@saunos/skein/effects";
 
 /** Report progress. Attached with `.handle(Log, ...)` when running the pipeline. */
 const Log = effect("Log")<string>();

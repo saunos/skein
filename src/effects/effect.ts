@@ -123,19 +123,19 @@ type CancelOf<Ctl> = Ctl extends Cancel<infer C> ? C : never;
  *
  * The tag is namespaced so it cannot collide with a user-declared effect.
  */
-export type AwaitEffect<T = unknown> = Effect<"eff/Await", AwaitThunk<T>, T>;
+export type AwaitEffect<T = unknown> = Effect<"skein/Await", AwaitThunk<T>, T>;
 
 /** The payload of `Await`: starts the work, given the signal of the run. */
 export type AwaitThunk<T = unknown> = (signal: AbortSignal) => PromiseLike<T>;
 
-const AwaitDef = effect("eff/Await")<AwaitThunk, unknown>();
+const AwaitDef = effect("skein/Await")<AwaitThunk, unknown>();
 
 /**
  * Effect definition for `Await`, so it can be handled like any other:
  * `.handle(Await, ...)`. That catches *every* await in the program; to
  * intercept one specific operation, declare a named effect for it instead.
  */
-export const Await: { readonly tag: "eff/Await" } = AwaitDef;
+export const Await: { readonly tag: "skein/Await" } = AwaitDef;
 
 /**
  * Perform an Await: `const res = yield* promise(() => fetch(url))`.
@@ -250,8 +250,8 @@ export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret
 // to the owning frame)
 // ---------------------------------------------------------------------------
 
-const CAPTURE_HANDLERS_TAG = "eff/CaptureHandlers";
-const CANCEL_FRAME_TAG = "eff/CancelFrame";
+const CAPTURE_HANDLERS_TAG = "skein/CaptureHandlers";
+const CANCEL_FRAME_TAG = "skein/CancelFrame";
 
 interface CancelFramePayload {
   readonly frame: symbol;
@@ -745,7 +745,7 @@ export class UnhandledEffectError extends Error {
   constructor(readonly effect: AnyEffect) {
     super(
       effect.tag === Await.tag
-        ? "Unhandled effect: eff/Await (async handler or promise); use runAsync()"
+        ? "Unhandled effect: skein/Await (async handler or promise); use runAsync()"
         : `Unhandled effect: ${effect.tag}`,
     );
   }

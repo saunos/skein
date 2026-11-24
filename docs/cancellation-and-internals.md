@@ -71,16 +71,16 @@ Key mechanics inside `src/effects/effect.ts`:
 
 Spawned tasks run concurrently on independent `runAsyncWith` drivers rather than on the parent generator's call stack. Two internal effects in `src/effects/effect.ts` bridge this gap transparently:
 
-### 1. Dynamic Handler Capture (`eff/CaptureHandlers`)
+### 1. Dynamic Handler Capture (`skein/CaptureHandlers`)
 
 When `scoped` starts, it runs `yield* captureHandlers()`.
 
 - The internal effect carries a mutable `Map<string, BoundHandler>` upward through every enclosing `Program.perform` frame until it reaches `run` / `runAsyncWith` (which resumes it with the populated map).
 - Each enclosing `Program` adds its handlers paired with its per-run `frame = Symbol("frame")` token, **without overwriting** keys already present—so innermost enclosing handlers win.
-- `scoped` filters out `eff/Await` and `eff/scope/*` so nested scopes do not leak each other's internal handlers.
+- `scoped` filters out `skein/Await` and `skein/scope/*` so nested scopes do not leak each other's internal handlers.
 - Both the scope body and every spawned task are wrapped with `withHandlerEnv(prog, env)`, giving them fallback access to `env` beneath their own `.handle()` handlers.
 
-### 2. Cross-Task Cancel Routing (`eff/CancelFrame`)
+### 2. Cross-Task Cancel Routing (`skein/CancelFrame`)
 
 Suppose an outer `Program` frame `F` attaches `.handle(Fail, (r) => cancel(r))` outside `scoped`, and a spawned task yields `Fail("boom")`:
 
@@ -94,7 +94,7 @@ sequenceDiagram
   Task->>Task: yield* Fail("boom")
   Note over Task: Handled via env entry bound to frame F → returns cancel("boom")
   Task->>Task: yield* cancelToFrame(F, "boom")
-  Note over Task: catchExternalCancel catches eff/CancelFrame,<br/>unwinds task finally blocks, returns CancelToFrame(F, "boom")
+  Note over Task: catchExternalCancel catches skein/CancelFrame,<br/>unwinds task finally blocks, returns CancelToFrame(F, "boom")
   Task-->>Scope: runTask throws CancelToFrame(F, "boom")
   Scope->>Scope: #fail(CancelToFrame) → aborts scope.signal & siblings
   Scoped->>Scoped: awaitHandler sees scope.signal aborted → cancels body with INTERRUPTED

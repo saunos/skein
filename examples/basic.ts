@@ -1,4 +1,4 @@
-import { cancel, effect, program, resume } from "@saunos/effects/effects";
+import { cancel, effect, program, resume } from "@saunos/skein/effects";
 
 // 1. Declare effects: tag, payload type, resume type.
 const Log = effect("Log")<string>();

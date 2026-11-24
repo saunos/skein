@@ -68,7 +68,7 @@ import {
 // The effects
 // ---------------------------------------------------------------------------
 
-const SCOPE_PREFIX = "eff/scope/";
+const SCOPE_PREFIX = "skein/scope/";
 
 /** All scope effects have a tag with this prefix. */
 type ScopeTag = `${typeof SCOPE_PREFIX}${string}`;
@@ -83,18 +83,18 @@ export interface SpawnRequest<E extends AnyEffect, R> {
 export interface SpawnEffect<
   E extends AnyEffect = AnyEffect,
   R = unknown,
-> extends Effect<"eff/scope/spawn", SpawnRequest<E, R>, Task<R>> {}
+> extends Effect<"skein/scope/spawn", SpawnRequest<E, R>, Task<R>> {}
 /** Put a resource on the stack of the scope. */
-export type UseEffect<T = unknown> = Effect<"eff/scope/use", T, T>;
+export type UseEffect<T = unknown> = Effect<"skein/scope/use", T, T>;
 /** Put a cleanup step on the stack of the scope. */
 export type DeferEffect = Effect<
-  "eff/scope/defer",
+  "skein/scope/defer",
   () => PromiseLike<void> | void,
   void
 >;
 /** Make a nested scope for code that is not an effect. `E` is the effects of the programs that it spawns. */
 export interface ChildEffect<E extends AnyEffect = AnyEffect> extends Effect<
-  "eff/scope/child",
+  "skein/scope/child",
   string,
   ScopeHandle<E>
 > {}
@@ -133,16 +133,16 @@ export interface ScopeHandle<E extends AnyEffect> {
 
 // Each helper is generic per call (as `promise` is), so each effect resumes
 // with its own type. The `effect(...)` defs below are the untyped makers.
-const SpawnDef = effect("eff/scope/spawn")<
+const SpawnDef = effect("skein/scope/spawn")<
   SpawnRequest<AnyEffect, unknown>,
   Task<unknown>
 >();
-const UseDef = effect("eff/scope/use")<unknown, unknown>();
-const DeferDef = effect("eff/scope/defer")<
+const UseDef = effect("skein/scope/use")<unknown, unknown>();
+const DeferDef = effect("skein/scope/defer")<
   () => PromiseLike<void> | void,
   void
 >();
-const ChildDef = effect("eff/scope/child")<string, ScopeHandle<AnyEffect>>();
+const ChildDef = effect("skein/scope/child")<string, ScopeHandle<AnyEffect>>();
 
 /**
  * Start `program` as a task of the enclosing scope, and get its `Task`.
@@ -268,7 +268,7 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     typeof nameOrBody === "string" ? nameOrBody : body.name || ANONYMOUS;
   return new Program(function* (...args: Args) {
     // Capture all enclosing `.handle()` / `.handleAll()` handlers (innermost
-    // wins), excluding `Await` and outer `eff/scope/*` handlers so nested
+    // wins), excluding `Await` and outer `skein/scope/*` handlers so nested
     // scopes do not leak each other's internal handlers.
     const captured = yield* captureHandlers();
     const env = new Map<string, BoundHandler>();

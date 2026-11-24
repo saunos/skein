@@ -1,13 +1,13 @@
-# @saunos/effects
+# @saunos/skein
 
 TypeScript utilities for Bun. The package has two entry points:
 
-| import path                   | contents                                                                                              |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `@saunos/effects/effect`      | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
-| `@saunos/effects/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`.                  |
+| import path                 | contents                                                                                              |
+| --------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `@saunos/skein/effects`     | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
+| `@saunos/skein/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`.                  |
 
-`effect` imports nothing. `concurrency` imports `effect`, because the Scope effects (`scoped`, `spawn`, ...) are programs. The exports are the TypeScript source, so there is no build step.
+`concurrency` imports nothing. `effects` imports `concurrency`, because the Scope effects (`scoped`, `spawn`, ...) run on a `Scope`. `bun run build` compiles the source with `tsc` into `dist`, and the exports point to `dist`.
 
 ```sh
 bun install
@@ -138,7 +138,7 @@ A `Scope` is a task group and a resource stack in one object. It owns an `AsyncD
 - For a resource, it disposes the resource.
 
 ```ts
-import { Channel, Scope, sleep } from "@saunos/effects/concurrency";
+import { Channel, Scope, sleep } from "@saunos/skein/concurrency";
 
 {
   await using scope = new Scope("pipeline");
@@ -173,8 +173,8 @@ import {
   sleep,
   spawn,
   use,
-} from "@saunos/effects/concurrency";
-import { promise, resume } from "@saunos/effects/effect";
+} from "@saunos/skein/concurrency";
+import { promise, resume } from "@saunos/skein/effects";
 
 const pipeline = scoped("pipeline", function* () {
   const queue = new Channel<number>(10);
