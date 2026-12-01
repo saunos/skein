@@ -6,5 +6,5 @@ export {
   hold,
   onAbort,
   sleep,
-  type CancelledError,
+  CancelledError,
 } from "./scope.ts";

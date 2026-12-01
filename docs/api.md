@@ -127,15 +127,15 @@ Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
 | `sleep` | `sleep(ms: number, signal?: AbortSignal): Promise<boolean>` | Resolves `true` after `ms`, or `false` immediately on abort. Never rejects. |
 | `onAbort` | `onAbort(signal: AbortSignal \| undefined, fn: () => void): Disposable` | Adds a `{ once: true }` abort listener; disposing removes it. |
 | `hold` | `hold<K, V>(map: Map<K, V>, key: K, value: V): Disposable` | Sets `map.set(key, value)` and deletes `key` on dispose if unchanged. |
-| `CancelledError` | `class CancelledError extends Error` (`readonly reason?: unknown`, `name = "CancelledError"`) | Error thrown when a run stops due to `AbortSignal` cancellation. Note: `src/concurrency/index.ts` currently exports `type CancelledError`; the runtime class is defined in [`src/concurrency/scope.ts`](../src/concurrency/scope.ts). |
+| `CancelledError` | `class CancelledError extends Error` (`readonly reason?: unknown`, `name = "CancelledError"`) | Error thrown when a run stops due to `AbortSignal` cancellation. |
 
 ---
 
-## Internal / Module-Level Exports
-
-Additional utilities defined in [`src/effects/effect.ts`](../src/effects/effect.ts) (not re-exported from `src/effects/index.ts`):
+## Other exports of `@saunos/skein/effects`
 
 - `Await: { readonly tag: "skein/Await" }` — effect tag token for intercepting all awaits via `.handle(Await, ...)`.
 - `currentSignal(): AwaitEffect<AbortSignal>` — reads the active run's `AbortSignal`.
 - `UnhandledEffectError` — `Error` subclass with `readonly effect: AnyEffect`, thrown when an unhandled effect escapes `.run()` or `.runAsync*()`.
-- Type utilities: `Effect`, `AnyEffect`, `EffectDef`, `PayloadOf`, `ResumeOf`, `Resume`, `Cancel`, `Control`, `AwaitEffect`, `AwaitThunk`, `Handler`, `AsyncHandler`, `Handlers`, `AsyncHandlers`, `CancelOfHandler`, `RunOptions`.
+- Types: `Effect`, `AnyEffect`, `EffectDef`, `PayloadOf`, `ResumeOf`, `Resume`, `Cancel`, `Control`, `AwaitEffect`, `Handler`, `AsyncHandler`, `Handlers`, `AsyncHandlers`, `RunOptions`.
+
+`Handlers<E>` and `AsyncHandlers<E>` have optional keys. `handleAll()` and `handleAllAsync()` remove an effect from the program's type only when its handler is definitely present, so for a complete table of handlers use `Required<AsyncHandlers<E>>`.

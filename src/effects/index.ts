@@ -16,10 +16,27 @@ export {
 } from "./scoped.ts";
 
 export {
+  type AnyEffect,
+  type AsyncHandler,
+  type AsyncHandlers,
+  type AwaitEffect,
+  type Cancel,
+  type Control,
+  type Effect,
+  type EffectDef,
+  type Handler,
+  type Handlers,
+  type PayloadOf,
   type Program,
-  promise,
+  type Resume,
+  type ResumeOf,
+  type RunOptions,
+  Await,
+  UnhandledEffectError,
   cancel,
+  currentSignal,
   effect,
   program,
+  promise,
   resume,
 } from "./effect.ts";
