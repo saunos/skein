@@ -17,7 +17,7 @@
  * effects are still unhandled; `.run()` only type-checks once `E` is `never`.
  */
 
-import { CancelledError } from "../concurrency/scope";
+import { CancelledError } from "../concurrency/scope.ts";
 
 /** Phantom brand carrying an effect's resume type; never set at runtime. */
 declare const ResumeType: unique symbol;

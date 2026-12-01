@@ -8,10 +8,12 @@
   ],
   "exports": {
     "./effects": {
+      "bun": "./src/effects/index.ts",
       "types": "./dist/effects/index.d.ts",
       "default": "./dist/effects/index.js"
     },
     "./concurrency": {
+      "bun": "./src/concurrency/index.ts",
       "types": "./dist/concurrency/index.d.ts",
       "default": "./dist/concurrency/index.js"
     }
