@@ -54,6 +54,7 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 | `spawn` | `spawn<E, R>(program: Program<E, R, []>)` / `spawn<E, R>(name: string, program: Program<E, R, []>)` → `SpawnEffect<E, R>` | Starts `program` concurrently in the enclosing scope; resumes with `Task<R>`. When `name` is omitted, defaults to `"anonymous"`. |
 | `join` | `join<R>(task: Task<R>): AwaitEffect<R>` | Waits for `task.result`; resumes with `R` or throws the task's error. |
 | `use` | `use<T extends AsyncDisposable \| Disposable \| null \| undefined>(resource: T): UseEffect<T>` | Pushes `resource` onto the scope's LIFO disposal stack; resumes with `resource`. |
+| `acquire` | `acquire(make)` / `acquire(make, release)` → `AcquireEffect<T>` | Lazily runs `make(signal)` (sync or async) and registers the resource on the scope stack (`use` for disposables, `adopt` with `release` for arbitrary resources). Disposes immediately if cancelled mid-acquire. |
 | `defer` | `defer(onDispose: () => PromiseLike<void> \| void): DeferEffect` | Pushes a cleanup callback onto the scope's LIFO disposal stack; resumes with `void`. |
 | `child` | `child<E extends AnyEffect = never>(name: string): ChildEffect<E>` | Creates a nested child scope for imperative code; resumes with `ScopeHandle<E>`. |
 
@@ -63,6 +64,8 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 - `SpawnRequest<E, R>` — `{ readonly name: string; readonly program: Program<E, R, []> }`
 - `SpawnEffect<E, R>` — `Effect<"skein/scope/spawn", SpawnRequest<E, R>, Task<R>>`
 - `UseEffect<T>` — `Effect<"skein/scope/use", T, T>`
+- `AcquireRequest<T>` — `{ readonly make: (signal: AbortSignal) => PromiseLike<T> | T; readonly release?: (resource: T) => PromiseLike<void> | void }`
+- `AcquireEffect<T>` — `Effect<"skein/scope/acquire", AcquireRequest<T>, T>`
 - `DeferEffect` — `Effect<"skein/scope/defer", () => PromiseLike<void> | void, void>`
 - `ChildEffect<E>` — `Effect<"skein/scope/child", string, ScopeHandle<E>>`
 - `ScopeEffectOf<E>` — union of scope effects bounded to `E`

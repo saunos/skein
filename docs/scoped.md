@@ -41,13 +41,14 @@ Because `scoped` manages async scope disposal, the returned `Program` always inc
 
 ## Scope Effects
 
-All five helpers are exported from `@saunos/skein/effects`:
+All six helpers are exported from `@saunos/skein/effects`:
 
 | Helper | Yields | Resumes with | Behavior |
 | --- | --- | --- | --- |
 | `spawn(prog)` / `spawn(name, prog)` | `SpawnEffect<E, R>` | `Task<R>` | Starts `prog` (must take 0 args—use `.with(...)` if needed) concurrently in the enclosing scope. `name` defaults to `"anonymous"`. Throws at the `yield*` if the scope is closing or cancelled. |
 | `join(task)` | `AwaitEffect<R>` | `R` | Shorthand for `promise(() => task.result)`. Waits for `task` and returns its value or throws its error at the `yield*` site. |
 | `use(resource)` | `UseEffect<T>` | `T` | Pushes a `Disposable` / `AsyncDisposable` (or `null`/`undefined`) onto the scope stack and returns it. |
+| `acquire(make)` / `acquire(make, release)` | `AcquireEffect<T>` | `T` | Lazily runs `make(signal)` (sync or async) and registers the resource on the scope stack for LIFO disposal (`scope.use` for disposables, `scope.adopt` with `release` for arbitrary values). If cancelled mid-acquire, disposes the resource immediately. |
 | `defer(fn)` | `DeferEffect` | `void` | Pushes a sync or async cleanup callback onto the scope stack. |
 | `child<E>(name)` | `ChildEffect<E>` | `ScopeHandle<E>` | Creates a nested scope handle for non-effect imperative code (callbacks, event handlers, HTTP request handlers). |
 

@@ -1,4 +1,6 @@
 export {
+  type AcquireEffect,
+  type AcquireRequest,
   type ChildEffect,
   type DeferEffect,
   type ScopeEffect,
@@ -7,6 +9,7 @@ export {
   type SpawnEffect,
   type SpawnRequest,
   type UseEffect,
+  acquire,
   child,
   defer,
   join,

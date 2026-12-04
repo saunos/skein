@@ -86,6 +86,17 @@ export interface SpawnEffect<
 > extends Effect<"skein/scope/spawn", SpawnRequest<E, R>, Task<R>> {}
 /** Put a resource on the stack of the scope. */
 export type UseEffect<T = unknown> = Effect<"skein/scope/use", T, T>;
+/** The payload of `acquire`: a lazy resource factory and an optional custom releaser. */
+export interface AcquireRequest<T = unknown> {
+  readonly make: (signal: AbortSignal) => PromiseLike<T> | T;
+  readonly release?: (resource: T) => PromiseLike<void> | void;
+}
+/** Lazily acquire a resource and put it on the stack of the scope. */
+export type AcquireEffect<T = unknown> = Effect<
+  "skein/scope/acquire",
+  AcquireRequest<T>,
+  T
+>;
 /** Put a cleanup step on the stack of the scope. */
 export type DeferEffect = Effect<
   "skein/scope/defer",
@@ -103,6 +114,7 @@ export interface ChildEffect<E extends AnyEffect = AnyEffect> extends Effect<
 export type ScopeEffectOf<E extends AnyEffect = never> =
   | SpawnEffect<E | AwaitEffect | ScopeEffectOf<E>, any>
   | UseEffect<any>
+  | AcquireEffect<any>
   | DeferEffect
   | ChildEffect<E>;
 
@@ -138,6 +150,10 @@ const SpawnDef = effect("skein/scope/spawn")<
   Task<unknown>
 >();
 const UseDef = effect("skein/scope/use")<unknown, unknown>();
+const AcquireDef = effect("skein/scope/acquire")<
+  AcquireRequest<unknown>,
+  unknown
+>();
 const DeferDef = effect("skein/scope/defer")<
   () => PromiseLike<void> | void,
   void
@@ -182,6 +198,45 @@ export function use<T extends AsyncDisposable | Disposable | null | undefined>(
   resource: T,
 ): UseEffect<T> {
   return UseDef(resource) as UseEffect<T>;
+}
+
+/**
+ * Lazily acquire a resource inside the enclosing scope and register it for
+ * LIFO disposal when the scope unwinds.
+ *
+ * Unlike `use(resource)`, `make` is a thunk that only runs when the effect is
+ * interpreted (so an `AcquireEffect` value can be reused across runs or
+ * yielded multiple times). `make` receives the run/task `AbortSignal` and may
+ * be synchronous or asynchronous.
+ *
+ * - Single-argument overload: `make` returns a `Disposable`, `AsyncDisposable`,
+ *   `null`, or `undefined` (or a promise thereof), disposed via `scope.use`.
+ * - Two-argument overload: `make` returns any value (or promise thereof),
+ *   cleaned up with `release` via `scope.adopt`.
+ *
+ * If the scope closes or `signal` aborts while `make` is in flight, the
+ * acquired resource is released immediately so it cannot leak.
+ */
+export function acquire<
+  R extends
+    | AsyncDisposable
+    | Disposable
+    | null
+    | undefined
+    | PromiseLike<AsyncDisposable | Disposable | null | undefined>,
+>(make: (signal: AbortSignal) => R): AcquireEffect<Awaited<R>>;
+export function acquire<R>(
+  make: (signal: AbortSignal) => R,
+  release: (resource: Awaited<R>) => PromiseLike<void> | void,
+): AcquireEffect<Awaited<R>>;
+export function acquire<R>(
+  make: (signal: AbortSignal) => R,
+  release?: (resource: Awaited<R>) => PromiseLike<void> | void,
+): AcquireEffect<Awaited<R>> {
+  return AcquireDef({
+    make,
+    release,
+  } as AcquireRequest<unknown>) as unknown as AcquireEffect<Awaited<R>>;
 }
 
 /** Put a cleanup step on the stack of the scope. The unwind awaits it if it returns a promise. */
@@ -326,9 +381,9 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     // async handlers from outer `.handleAsync()` calls are also interrupted
     // and receive `interruptSignal` if a sibling task fails.
     const bodyProg = withHandlerEnv(
-      new Program<AnyEffect, unknown>(() => body(...args)).handleAll(
-        scopeHandlers(scope, env) as Handlers<AnyEffect>,
-      ),
+      new Program<AnyEffect | AcquireEffect, unknown>(() => body(...args))
+        .handleAsync(AcquireDef, acquireHandler(scope))
+        .handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>),
       env,
     );
     const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
@@ -439,6 +494,62 @@ function scopeHandlers(
   };
 }
 
+/** Release a resource immediately when acquisition finished after cancellation or scope close. */
+async function disposeImmediately(
+  resource: unknown,
+  release?: (resource: unknown) => PromiseLike<void> | void,
+): Promise<void> {
+  if (release) {
+    await release(resource);
+  } else if (resource != null) {
+    const asyncDispose = (resource as Partial<AsyncDisposable>)[
+      Symbol.asyncDispose
+    ];
+    if (typeof asyncDispose === "function") {
+      await asyncDispose.call(resource);
+    } else {
+      const syncDispose = (resource as Partial<Disposable>)[Symbol.dispose];
+      if (typeof syncDispose === "function") syncDispose.call(resource);
+    }
+  }
+}
+
+/**
+ * Async handler for `acquire` in one scope.
+ *
+ * Refuses to start acquisition if the scope is already closing. If the scope
+ * starts closing or `signal` aborts while `make(signal)` is pending, the
+ * resource is disposed immediately instead of leaking.
+ */
+function acquireHandler(scope: Scope) {
+  return async (
+    { make, release }: AcquireRequest<unknown>,
+    signal: AbortSignal,
+  ): Promise<Control<unknown, never>> => {
+    if (scope.closing) {
+      throw new Error(
+        `cannot acquire a resource: scope "${scope.name}" is closing`,
+      );
+    }
+    const resource = await make(signal);
+    if (scope.closing || signal.aborted) {
+      await disposeImmediately(resource, release);
+      if (scope.closing) {
+        throw new Error(
+          `cannot acquire a resource: scope "${scope.name}" is closing`,
+        );
+      }
+      throw new CancelledError(signal.reason);
+    }
+    if (release) {
+      scope.adopt(resource, release);
+    } else {
+      scope.use(resource as AsyncDisposable | Disposable | null | undefined);
+    }
+    return resume(resource);
+  };
+}
+
 /**
  * Run a spawned program on its own driver, with the task's signal.
  *
@@ -455,9 +566,11 @@ function runTask<R>(
   env: HandlerEnv,
   signal: AbortSignal,
 ): Promise<R> {
-  const withScope = new Program<AnyEffect, R>(function* () {
+  const withScope = new Program<AnyEffect | AcquireEffect, R>(function* () {
     return yield* program;
-  }).handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>);
+  })
+    .handleAsync(AcquireDef, acquireHandler(scope))
+    .handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>);
   const root = catchExternalCancel(withHandlerEnv(withScope, env));
   return (root as unknown as Program<AwaitEffect, R | CancelToFrame>)
     .runAsyncWith({ signal })

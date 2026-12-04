@@ -3,6 +3,7 @@ import { CLOSED, Channel } from "../src/concurrency/channel.ts";
 import { CancelledError, sleep } from "../src/concurrency/scope.ts";
 import {
   type Program,
+  acquire,
   promise,
   cancel,
   child,
@@ -803,6 +804,252 @@ describe("scoped and spawn without name", () => {
 
     expect(result).toBe(99);
     expect(logs).toEqual(["from child"]);
+  });
+});
+
+describe("scoped: lazy acquire", () => {
+  test("acquire is lazy and reusable (referentially transparent)", async () => {
+    const log: string[] = [];
+    let nextId = 0;
+
+    const openConn = acquire(
+      () => {
+        const id = ++nextId;
+        log.push(`open:${id}`);
+        return {
+          id,
+          [Symbol.dispose]: () => void log.push(`close:${id}`),
+        };
+      },
+    );
+
+    // Constructing the effect does not run the thunk.
+    expect(log).toEqual([]);
+
+    const prog = scoped("reuse", function* () {
+      const a = yield* openConn;
+      const b = yield* openConn;
+      return [a.id, b.id];
+    });
+
+    expect(await prog.runAsync()).toEqual([1, 2]);
+    expect(log).toEqual(["open:1", "open:2", "close:2", "close:1"]);
+
+    // Running the same program again acquires fresh resources.
+    log.length = 0;
+    expect(await prog.runAsync()).toEqual([3, 4]);
+    expect(log).toEqual(["open:3", "open:4", "close:4", "close:3"]);
+  });
+
+  test("supports async Disposable / AsyncDisposable and null/undefined", async () => {
+    const log: string[] = [];
+    const prog = scoped("async-disposable", function* () {
+      const res = yield* acquire(async () => {
+        await sleep(1);
+        log.push("acquired");
+        return {
+          name: "db",
+          [Symbol.asyncDispose]: async () => {
+            await sleep(1);
+            log.push("disposed");
+          },
+        };
+      });
+      const nothing = yield* acquire(() => null);
+      const undef = yield* acquire(async () => undefined);
+      expect(nothing).toBeNull();
+      expect(undef).toBeUndefined();
+      return res.name;
+    });
+
+    expect(await prog.runAsync()).toBe("db");
+    expect(log).toEqual(["acquired", "disposed"]);
+  });
+
+  test("two-argument overload acquires arbitrary resource and calls release in LIFO order", async () => {
+    const log: string[] = [];
+    const prog = scoped("custom-release", function* () {
+      yield* defer(() => void log.push("defer:first"));
+      const a = yield* acquire(
+        () => {
+          log.push("make:a");
+          return { handle: "A" };
+        },
+        (r) => {
+          log.push(`release:${r.handle}`);
+        },
+      );
+      const b = yield* acquire(
+        async () => {
+          await sleep(1);
+          log.push("make:b");
+          return { handle: "B" };
+        },
+        async (r) => {
+          await sleep(1);
+          log.push(`release:${r.handle}`);
+        },
+      );
+      return `${a.handle}+${b.handle}`;
+    });
+
+    expect(await prog.runAsync()).toBe("A+B");
+    expect(log).toEqual([
+      "make:a",
+      "make:b",
+      "release:B",
+      "release:A",
+      "defer:first",
+    ]);
+  });
+
+  test("passes AbortSignal to make in both body and spawned tasks", async () => {
+    let bodySignal: AbortSignal | undefined;
+    let taskSignal: AbortSignal | undefined;
+    const ac = new AbortController();
+
+    const prog = scoped("signals", function* () {
+      const worker = yield* spawn(
+        "worker",
+        program(function* () {
+          yield* acquire(
+            (sig) => {
+              taskSignal = sig;
+              return { ok: true };
+            },
+            () => {},
+          );
+          yield* promise((sig) => sleep(10_000, sig));
+        }),
+      );
+      yield* acquire(
+        (sig) => {
+          bodySignal = sig;
+          return { ok: true };
+        },
+        () => {},
+      );
+      ac.abort("stop");
+      yield* join(worker);
+    });
+
+    await expect(prog.runAsyncWith({ signal: ac.signal })).rejects.toThrow(
+      CancelledError,
+    );
+    expect(bodySignal).toBeDefined();
+    expect(taskSignal).toBeDefined();
+    expect(bodySignal!.aborted).toBe(true);
+    expect(taskSignal!.aborted).toBe(true);
+  });
+
+  test("releases immediately if cancelled while async make is in flight", async () => {
+    const released: string[] = [];
+    const { promise: pending, resolve } = Promise.withResolvers<{ id: string }>();
+    const ac = new AbortController();
+
+    const prog = scoped("cancel-mid-acquire", function* () {
+      // make ignores signal and resolves after cancellation
+      return yield* acquire(
+        () => pending,
+        (r) => {
+          released.push(r.id);
+        },
+      );
+    });
+
+    const run = prog.runAsyncWith({ signal: ac.signal });
+    await sleep(5);
+    ac.abort("too slow");
+    await expect(run).rejects.toThrow(CancelledError);
+
+    // Late resolution of make must still release the resource immediately.
+    resolve({ id: "late-conn" });
+    await sleep(5);
+    expect(released).toEqual(["late-conn"]);
+  });
+
+  test("disposes AsyncDisposable immediately if cancelled while make is in flight", async () => {
+    let disposed = false;
+    const { promise: pending, resolve } = Promise.withResolvers<AsyncDisposable>();
+    const ac = new AbortController();
+
+    const prog = scoped("cancel-mid-disposable", function* () {
+      return yield* acquire(() => pending);
+    });
+
+    const run = prog.runAsyncWith({ signal: ac.signal });
+    await sleep(5);
+    ac.abort("cancelled");
+    await expect(run).rejects.toThrow(CancelledError);
+
+    resolve({
+      [Symbol.asyncDispose]: async () => {
+        disposed = true;
+      },
+    });
+    await sleep(5);
+    expect(disposed).toBe(true);
+  });
+
+  test("errors in make are thrown at the yield* site and release is not called", async () => {
+    let releaseCalled = false;
+    const prog = scoped("acquire-error", function* () {
+      try {
+        yield* acquire(
+          async () => {
+            await sleep(1);
+            throw new Error("connect failed");
+          },
+          () => {
+            releaseCalled = true;
+          },
+        );
+        return "unreachable";
+      } catch (e) {
+        return `caught:${(e as Error).message}`;
+      }
+    });
+
+    expect(await prog.runAsync()).toBe("caught:connect failed");
+    expect(releaseCalled).toBe(false);
+  });
+
+  test("refuses acquire on a closing scope without invoking make", async () => {
+    let makeCalled = false;
+    let error: unknown;
+
+    const prog = scoped("closing-acquire", function* () {
+      yield* spawn(
+        "worker",
+        program(function* () {
+          try {
+            yield* promise((signal) => sleep(10_000, signal));
+          } finally {
+            try {
+              yield* acquire(
+                () => {
+                  makeCalled = true;
+                  return { id: 1 };
+                },
+                () => {},
+              );
+            } catch (e) {
+              error = e;
+            }
+          }
+        }),
+      );
+    });
+
+    await prog.runAsync();
+    expect(makeCalled).toBe(false);
+    expect(String(error)).toMatch(/closing/);
+  });
+
+  test("type error when non-disposable resource has no release function", () => {
+    // @ts-expect-error — plain object is not Disposable/AsyncDisposable; provide a release function.
+    const _bad = () => acquire(() => ({ plain: 1 }));
+    void _bad;
   });
 });
 
