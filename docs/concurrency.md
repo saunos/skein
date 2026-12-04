@@ -117,6 +117,54 @@ if (item !== CLOSED) {
   - `for await (const v of ch.stream(signal))` also stops cleanly when `signal` aborts.
 - **Explicit disposal**: Implements `Disposable` (`[Symbol.dispose]()` calls `close()`), so `using ch = new Channel(n)` or `scope.use(ch)` closes it automatically.
 
+## `Semaphore` & `Permit`
+
+`Semaphore` is a counting semaphore. `new Semaphore(1)` is a mutex.
+
+```ts
+import { Semaphore } from "@saunos/skein/concurrency";
+
+const pool = new Semaphore(4);
+
+using permit = await pool.acquire(signal); // waits while all 4 are held
+const maybe = pool.tryAcquire();           // never waits; undefined if none is free
+```
+
+### Semaphore Guarantees
+
+- **Permits ≥ 1**: `new Semaphore(permits)` throws a `RangeError` if `permits` is not an integer ≥ 1.
+- **FIFO and no barging**: Waiters get permits in arrival order. `release()` hands the permit directly to the oldest waiter, so `tryAcquire()` cannot take it first, and `tryAcquire()` returns `undefined` while there are waiters.
+- **Throws, does not return a flag**: `acquire()` throws a `CancelledError` when `signal` aborts (`reason` = the abort reason) or the semaphore closes (`reason` = `Error("semaphore closed")`). A caller that ignored a flag would run without the lock, and a `using` declaration cannot check a flag. A `Scope` does not count `CancelledError` as a task failure.
+- **No lost permits on abort**: If an abort races with a hand-off that was already granted, `acquire()` returns the permit. An aborted waiter removes itself from the queue.
+- **Idempotent release**: `permit.release()` and `permit[Symbol.dispose]()` give the permit back once; more calls do nothing.
+- **Close**: `close()` is idempotent. It rejects all waiters and later `acquire()` calls. Holders keep their permits and release them as usual. `using sem = new Semaphore(n)` or `scope.use(sem)` closes it automatically.
+
+## `Watch<T>` & `WatchSubscription<T>`
+
+`Watch<T>` holds one value that changes, and subscribers wait for the change. It is a "watch channel" (`tokio::sync::watch`) or a conflating broadcast.
+
+```ts
+import { CLOSED, Watch } from "@saunos/skein/concurrency";
+
+using revision = new Watch(0);
+using sub = revision.subscribe();
+
+revision.set(1);
+revision.set(2);
+await sub.next(signal); // 2: the subscriber gets only the newest value
+```
+
+### Watch Guarantees
+
+- **Conflation**: The watch keeps one value, not a queue. `set()` never waits, and a slow subscriber costs no memory. It misses intermediate values and gets the newest one.
+- **Every `set` is a change**: `version` goes up on each `set()`, also when the new value is equal to the old one.
+- **Subscribe sees the current value**: A new subscription counts the current value as seen, so its first `next()` waits for the next `set()`. Read `watch.value` to get the current value.
+- **Drain, then `CLOSED`**: `close()` is idempotent and stops new values (`set()` returns `false`). A subscriber that did not see the last value gets it first, then `CLOSED`, the same rule as `Channel`. `value` stays readable after close.
+- **Cancellation**: `next(signal)` returns `CLOSED` if `signal` aborts. The subscription stays usable for later calls.
+- **Unsubscribe**: Disposing a subscription removes it (`subscribers` goes down) and wakes a pending `next()` with `CLOSED`.
+- **One reader per subscription**: Do not call `next()` again before the last call resolves. Make one subscription for each reader.
+- **Async iteration**: `for await (const v of sub)` and `sub.stream(signal)` read until `next()` returns `CLOSED`.
+
 ## `AbortSignal` & Resource Helpers
 
 ### `sleep(ms, signal?)`
