@@ -5,7 +5,7 @@ TypeScript utilities for Bun. The package has two entry points:
 | import path                 | contents                                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------------------------- |
 | `@saunos/skein/effects`     | Algebraic effects on generators. A program yields effects, and handlers resume or cancel the program. |
-| `@saunos/skein/concurrency` | Structured concurrency: task scopes, bounded channels and helpers for `AbortSignal`.                  |
+| `@saunos/skein/concurrency` | Structured concurrency: task scopes, bounded channels, semaphores, watches and `AbortSignal` helpers. |
 
 `concurrency` imports nothing. `effects` imports `concurrency`, because the Scope effects (`scoped`, `spawn`, ...) run on a `Scope`. `bun run build` compiles the source with `tsc` into `dist`, and the exports point to `dist`.
 
@@ -219,6 +219,40 @@ A `Channel<T>` is a bounded async FIFO queue, similar to a Go channel.
 - `close()` stops new values. Consumers can still read the values in the buffer.
 - `for await (const value of channel)` reads until the channel is closed and empty.
 - `using channel = new Channel(n)` closes the channel at the end of the block.
+
+### Semaphore
+
+A `Semaphore` lets at most `permits` holders run at the same time. `new Semaphore(1)` is a mutex.
+
+```ts
+const lock = new Semaphore(1);
+{
+  using _ = await lock.acquire(signal);
+  await writeTransaction();
+} // the permit goes back here, also if the block throws
+```
+
+- `acquire(signal?)` waits for a permit. It throws `CancelledError` if the signal aborts or the semaphore closes first.
+- `tryAcquire()` does not wait. It returns `undefined` if no permit is free.
+- Waiters get permits in FIFO order. A release gives the permit directly to the oldest waiter.
+- `release()` and dispose of a permit are idempotent.
+- `close()` makes waiters and later calls of `acquire` throw. Holders keep their permits.
+
+### Watch
+
+A `Watch<T>` holds one value that changes. Each subscriber waits for the next change and then gets the newest value. A slow subscriber does not get the values between (this is "conflation"), so `set` never waits. Prior art: `tokio::sync::watch`.
+
+```ts
+using revision = new Watch(0);
+using changes = revision.subscribe();
+for await (const value of changes.stream(signal)) render(value);
+// somewhere else: revision.set(revision.value + 1);
+```
+
+- `set(value)` replaces the value and wakes all subscribers. It returns `false` after `close()`.
+- `subscribe()` counts the current value as seen. Read `watch.value` for it.
+- `next(signal?)` returns the newest value after a change. It returns `CLOSED` after the watch closes and the subscriber has the last value, after dispose, or if the signal aborts.
+- Dispose a subscription to unsubscribe.
 
 ### Helpers
 
