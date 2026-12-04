@@ -1,4 +1,5 @@
 export { CLOSED, Channel } from "./channel.ts";
+export { type Permit, Semaphore } from "./semaphore.ts";
 export {
   Scope,
   Task,
