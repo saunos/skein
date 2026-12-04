@@ -592,6 +592,171 @@ describe("cancelling a run with an AbortSignal", () => {
   });
 });
 
+describe("per-run stateful handlers (handleWith / handleAsyncWith)", () => {
+  const Get = effect("Get")<void, number>();
+  const Put = effect("Put")<number>();
+
+  const inc = program(function* (delta: number) {
+    const n = yield* Get();
+    yield* Put(n + delta);
+    return yield* Get();
+  });
+
+  test("handleWith creates fresh state on every run()", () => {
+    const prog = inc.handleWith(() => {
+      let state = 10;
+      return {
+        Get: () => resume(state),
+        Put: (next) => {
+          state = next;
+          return resume();
+        },
+      };
+    });
+
+    expect(prog.run(1)).toBe(11);
+    expect(prog.run(1)).toBe(11);
+    expect(prog.run(5)).toBe(15);
+  });
+
+  test("handleWith creates fresh state on every yield* of a nested program", () => {
+    const counter = program(function* () {
+      const a = yield* Get();
+      yield* Put(a + 1);
+      const b = yield* Get();
+      return [a, b] as const;
+    }).handleWith(() => {
+      let state = 0;
+      return {
+        Get: () => resume(state),
+        Put: (next) => {
+          state = next;
+          return resume();
+        },
+      };
+    });
+
+    const outer = program(function* () {
+      const first = yield* counter;
+      const second = yield* counter;
+      return [first, second] as const;
+    });
+
+    expect(outer.run()).toEqual([
+      [0, 1],
+      [0, 1],
+    ]);
+  });
+
+  test("handleWith supports cancel() and widens the return type", () => {
+    const prog = program(function* () {
+      yield* Put(1);
+      yield* Put(2);
+      yield* Put(3);
+      return "completed" as const;
+    }).handleWith(() => {
+      let writes = 0;
+      return {
+        Put: (n) => {
+          writes++;
+          if (writes > 2) return cancel({ stoppedAt: n });
+          return resume();
+        },
+      };
+    });
+
+    const out: "completed" | { stoppedAt: number } = prog.run();
+    expect(out).toEqual({ stoppedAt: 3 });
+    // Re-running starts with writes = 0 again.
+    expect(prog.run()).toEqual({ stoppedAt: 3 });
+  });
+
+  test("layer precedence: later .handle() / .handleWith() overrides earlier ones", () => {
+    const prog = program(function* () {
+      const a = yield* Ask("a");
+      const b = yield* Get();
+      return [a, b] as const;
+    });
+
+    // Static -> Factory -> Static
+    const p1 = prog
+      .handle(Ask, () => resume(1))
+      .handleWith(() => {
+        let count = 10;
+        return { Get: () => resume(++count) };
+      });
+    expect(p1.run()).toEqual([1, 11]);
+    expect(p1.run()).toEqual([1, 11]);
+
+    // Factory -> Static (static handles remaining effect)
+    const p2 = prog
+      .handleWith(() => {
+        let count = 20;
+        return { Get: () => resume(++count) };
+      })
+      .handle(Ask, () => resume(2));
+    expect(p2.run()).toEqual([2, 21]);
+    expect(p2.run()).toEqual([2, 21]);
+  });
+
+  test("handleAsyncWith creates fresh async state per run and passes AbortSignal", async () => {
+    let factoryCalls = 0;
+    const seenSignals: AbortSignal[] = [];
+
+    const prog = inc.handleAsyncWith(() => {
+      factoryCalls++;
+      let state = 100;
+      return {
+        Get: async (_payload, signal) => {
+          seenSignals.push(signal);
+          await Bun.sleep(1);
+          return resume(state);
+        },
+        Put: async (next, signal) => {
+          seenSignals.push(signal);
+          await Bun.sleep(1);
+          state = next;
+          return resume();
+        },
+      };
+    });
+
+    const [r1, r2] = await Promise.all([prog.runAsync(1), prog.runAsync(5)]);
+    expect(r1).toBe(101);
+    expect(r2).toBe(105);
+    expect(factoryCalls).toBe(2);
+    expect(seenSignals.length).toBe(6);
+
+    // @ts-expect-error — handleAsyncWith adds AwaitEffect, so .run() is disallowed.
+    expect(() => prog.run(1)).toThrow(/runAsync/);
+  });
+
+  test("handleAsyncWith factory is not invoked if signal is already aborted", async () => {
+    let factoryCalled = false;
+    const prog = program(function* () {
+      return yield* Ask("x");
+    }).handleAsyncWith(() => {
+      factoryCalled = true;
+      return {
+        Ask: async () => resume(1),
+      };
+    });
+
+    await expect(
+      prog.runAsyncWith({ signal: AbortSignal.abort("already") }),
+    ).rejects.toThrow(CancelledError);
+    expect(factoryCalled).toBe(false);
+  });
+
+  test("handleAsyncWith returning empty table does not add AwaitEffect", () => {
+    const pure = program(function* () {
+      return 42;
+    }).handleAsyncWith(() => ({}));
+
+    expect(pure.run()).toBe(42);
+  });
+});
+
 /** Like Bun.sleep, but resolves early if the signal aborts. */
 function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {

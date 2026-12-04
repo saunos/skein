@@ -805,6 +805,57 @@ describe("scoped and spawn without name", () => {
     expect(result).toBe(99);
     expect(logs).toEqual(["from child"]);
   });
+
+  test("scoped with handleWith isolates state across concurrent runs while sharing within one run", async () => {
+    const Next = effect("Next")<void, number>();
+    const prog = scoped("per-run-state", function* () {
+      const a = yield* spawn(
+        "a",
+        program(function* () {
+          yield* promise(() => sleep(2));
+          return yield* Next();
+        }),
+      );
+      const b = yield* spawn(
+        "b",
+        program(function* () {
+          yield* promise(() => sleep(1));
+          return yield* Next();
+        }),
+      );
+      const first = yield* Next();
+      return [first, yield* join(a), yield* join(b)].sort((x, y) => x - y);
+    }).handleWith(() => {
+      let counter = 0;
+      return {
+        Next: () => resume(++counter),
+      };
+    });
+
+    const [run1, run2] = await Promise.all([prog.runAsync(), prog.runAsync()]);
+    expect(run1).toEqual([1, 2, 3]);
+    expect(run2).toEqual([1, 2, 3]);
+  });
+
+  test("cancel() from a handleWith handler inside a spawned task unwinds the scope cleanly", async () => {
+    const prog = scoped("cancel-from-handleWith", function* () {
+      yield* spawn(
+        "worker",
+        program(function* () {
+          yield* Fail("limit reached");
+        }),
+      );
+      yield* promise((sig) => sleep(10_000, sig));
+      return "done";
+    }).handleWith(() => {
+      const prefix = "aborted";
+      return {
+        Fail: (reason) => cancel(`${prefix}: ${reason}`),
+      };
+    });
+
+    expect(await prog.runAsync()).toBe("aborted: limit reached");
+  });
 });
 
 describe("scoped: lazy acquire", () => {

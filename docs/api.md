@@ -40,6 +40,8 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 | `.handleAsync(def, handler)` | Attaches an async handler `(payload, signal) => PromiseLike<Control<Resume, C>>`. Removes `def.tag` from `E`, adds `AwaitEffect`, and widens `R` to `R \| C`. |
 | `.handleAll(handlers)` | Attaches a record of synchronous handlers keyed by tag. Only non-`undefined` entries remove their tags from `E`. |
 | `.handleAllAsync(handlers)` | Attaches a record of async handlers keyed by tag. Adds `AwaitEffect` if at least one handler is defined. |
+| `.handleWith(makeHandlers)` | Attaches a per-run factory `() => Handlers<E>` called fresh on every run (and every nested `yield*`), keeping stateful synchronous handlers isolated per run. |
+| `.handleAsyncWith(makeHandlers)` | Attaches a per-run factory `() => AsyncHandlers<E>` called fresh on every run. Adds `AwaitEffect` if at least one handler is defined. |
 | `.with(...args)` | Binds `Args`, returning `Program<E, R, []>` (required before nesting with `yield*` or passing to `spawn` when arguments are non-optional). |
 | `.run(...args)` | Requires `E = never`. Executes synchronously and returns `R`. Throws `UnhandledEffectError` if an effect escapes at runtime. |
 | `.runAsync(...args)` | Requires `E ⊆ AwaitEffect`. Executes asynchronously and returns `Promise<R>`. Equivalent to `runAsyncWith({}, ...args)`. |
