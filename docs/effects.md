@@ -244,7 +244,7 @@ Rules for async handlers:
 
 ## Stateful Handlers
 
-Handlers are ordinary closures, so stateful effects (like state, counters, or log collectors) require no special combinators:
+Handlers attached with `.handle()` / `.handleAll()` are plain closures, so any mutable variable they close over is shared across runs. When you want a reusable, referentially transparent `Program` whose stateful handlers start fresh on every run (and every `yield*` of a nested program), use `.handleWith()` or `.handleAsyncWith()`:
 
 ```ts
 const Get = effect("Get")<void, number>();
@@ -256,14 +256,19 @@ const inc = program(function* () {
   return yield* Get();
 });
 
-let state = 10;
-const result = inc
-  .handleAll({
+const runner = inc.handleWith(() => {
+  let state = 10;
+  return {
     Get: () => resume(state),
     Put: (next) => {
       state = next;
       return resume();
     },
-  })
-  .run(); // 11
+  };
+});
+
+runner.run(); // 11
+runner.run(); // 11 — fresh state on every run
 ```
+
+For async stateful handlers (e.g. a per-run cache or connection pool), use `.handleAsyncWith(() => ({ ... }))`, which adds `AwaitEffect` just like `.handleAllAsync()`.

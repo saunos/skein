@@ -269,6 +269,18 @@ export type HandlerEntry =
   | { readonly async: false; readonly fn: AnySyncHandler }
   | { readonly async: true; readonly fn: AnyAsyncHandler };
 
+type HandlerTable = Record<
+  string,
+  AnySyncHandler | AnyAsyncHandler | undefined
+>;
+
+/** One layer of handlers on a Program: either a static map or a per-run factory. */
+type HandlerLayer =
+  | { readonly kind: "static"; readonly entries: ReadonlyMap<string, HandlerEntry> }
+  | { readonly kind: "factory"; readonly async: boolean; readonly make: () => HandlerTable };
+
+const EMPTY_HANDLERS: ReadonlyMap<string, HandlerEntry> = new Map();
+
 /** A handler captured from an enclosing `Program` frame, paired with that run's frame token. */
 export interface BoundHandler {
   readonly entry: HandlerEntry;
@@ -364,23 +376,64 @@ type IteratorOf<E, R, Args extends unknown[]> = [] extends Args
 export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   constructor(
     private readonly body: AnyBody,
-    private readonly handlers: ReadonlyMap<string, HandlerEntry> = new Map(),
+    private readonly layers: readonly HandlerLayer[] = [],
     /** Arguments bound by `.with()`; `undefined` until then. */
     private readonly boundArgs?: readonly unknown[],
-    /** Captured outer handlers used as fallbacks underneath `this.handlers`. */
+    /** Captured outer handlers used as fallbacks underneath this program's handlers. */
     private readonly inherited?: HandlerEnv,
   ) {}
+
+  /** Append static entries, merging into the top layer when it is also static. */
+  private withStaticEntries(
+    add: (map: Map<string, HandlerEntry>) => void,
+  ): readonly HandlerLayer[] {
+    const last = this.layers[this.layers.length - 1];
+    if (last?.kind === "static") {
+      const merged = new Map(last.entries);
+      add(merged);
+      return [...this.layers.slice(0, -1), { kind: "static", entries: merged }];
+    }
+    const entries = new Map<string, HandlerEntry>();
+    add(entries);
+    return [...this.layers, { kind: "static", entries }];
+  }
+
+  /** Materialize this program's handlers for a single run, invoking any factories. */
+  private resolveHandlers(): ReadonlyMap<string, HandlerEntry> {
+    if (this.layers.length === 0) return EMPTY_HANDLERS;
+    if (this.layers.length === 1 && this.layers[0]!.kind === "static") {
+      return this.layers[0]!.entries;
+    }
+    const resolved = new Map<string, HandlerEntry>();
+    for (const layer of this.layers) {
+      if (layer.kind === "static") {
+        for (const [tag, entry] of layer.entries) resolved.set(tag, entry);
+      } else {
+        const table = layer.make();
+        for (const [tag, fn] of Object.entries(table)) {
+          if (fn) {
+            resolved.set(
+              tag,
+              layer.async
+                ? { async: true, fn: fn as AnyAsyncHandler }
+                : { async: false, fn: fn as AnySyncHandler },
+            );
+          }
+        }
+      }
+    }
+    return resolved;
+  }
 
   /** Attach a synchronous handler for one effect, removing it from the unhandled set. */
   handle<Tag extends E["tag"], H extends Handler<Extract<E, { tag: Tag }>>>(
     def: { readonly tag: Tag },
     handler: H,
   ): Program<Exclude<E, { tag: Tag }>, R | CancelOfHandler<H>, Args> {
-    const handlers = new Map(this.handlers).set(def.tag, {
-      async: false,
-      fn: handler as AnySyncHandler,
-    });
-    return new Program(this.body, handlers, this.boundArgs, this.inherited);
+    const layers = this.withStaticEntries((m) =>
+      m.set(def.tag, { async: false, fn: handler as AnySyncHandler }),
+    );
+    return new Program(this.body, layers, this.boundArgs, this.inherited);
   }
 
   /**
@@ -403,11 +456,10 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     R | CancelOfHandler<H>,
     Args
   > {
-    const handlers = new Map(this.handlers).set(def.tag, {
-      async: true,
-      fn: handler as AnyAsyncHandler,
-    });
-    return new Program(this.body, handlers, this.boundArgs, this.inherited);
+    const layers = this.withStaticEntries((m) =>
+      m.set(def.tag, { async: true, fn: handler as AnyAsyncHandler }),
+    );
+    return new Program(this.body, layers, this.boundArgs, this.inherited);
   }
 
   /** Attach several synchronous handlers at once, keyed by effect tag. */
@@ -418,11 +470,12 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     R | CancelOfHandler<H[keyof H]>,
     Args
   > {
-    const merged = new Map(this.handlers);
-    for (const [tag, h] of Object.entries(handlers)) {
-      if (h) merged.set(tag, { async: false, fn: h as AnySyncHandler });
-    }
-    return new Program(this.body, merged, this.boundArgs, this.inherited);
+    const layers = this.withStaticEntries((merged) => {
+      for (const [tag, h] of Object.entries(handlers)) {
+        if (h) merged.set(tag, { async: false, fn: h as AnySyncHandler });
+      }
+    });
+    return new Program(this.body, layers, this.boundArgs, this.inherited);
   }
 
   /** Attach several async handlers at once, keyed by effect tag. */
@@ -434,11 +487,55 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     R | CancelOfHandler<H[keyof H]>,
     Args
   > {
-    const merged = new Map(this.handlers);
-    for (const [tag, h] of Object.entries(handlers)) {
-      if (h) merged.set(tag, { async: true, fn: h as AnyAsyncHandler });
-    }
-    return new Program(this.body, merged, this.boundArgs, this.inherited);
+    const layers = this.withStaticEntries((merged) => {
+      for (const [tag, h] of Object.entries(handlers)) {
+        if (h) merged.set(tag, { async: true, fn: h as AnyAsyncHandler });
+      }
+    });
+    return new Program(this.body, layers, this.boundArgs, this.inherited);
+  }
+
+  /**
+   * Attach a per-run factory of synchronous handlers.
+   *
+   * `makeHandlers` is called fresh on every run (including every `yield*` of a
+   * nested program), so stateful closures stay isolated per run and the
+   * resulting `Program` remains referentially transparent.
+   */
+  handleWith<H extends Handlers<E>>(
+    makeHandlers: () => H,
+  ): Program<
+    Exclude<E, { tag: HandledTags<H> }>,
+    R | CancelOfHandler<H[keyof H]>,
+    Args
+  > {
+    const layers: readonly HandlerLayer[] = [
+      ...this.layers,
+      { kind: "factory", async: false, make: makeHandlers as () => HandlerTable },
+    ];
+    return new Program(this.body, layers, this.boundArgs, this.inherited);
+  }
+
+  /**
+   * Attach a per-run factory of async handlers.
+   *
+   * `makeHandlers` is called fresh on every run (including every `yield*` of a
+   * nested program), keeping stateful async handlers isolated per run. Adds
+   * `AwaitEffect` if at least one handler is defined.
+   */
+  handleAsyncWith<H extends AsyncHandlers<E>>(
+    makeHandlers: () => H,
+  ): Program<
+    | Exclude<E, { tag: HandledTags<H> }>
+    | (Exclude<H[keyof H], undefined> extends never ? never : AwaitEffect),
+    R | CancelOfHandler<H[keyof H]>,
+    Args
+  > {
+    const layers: readonly HandlerLayer[] = [
+      ...this.layers,
+      { kind: "factory", async: true, make: makeHandlers as () => HandlerTable },
+    ];
+    return new Program(this.body, layers, this.boundArgs, this.inherited);
   }
 
   /**
@@ -446,7 +543,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * `yield*` (nesting) requires. Each iteration of the result is a fresh run.
    */
   with(...args: Args): Program<E, R, []> {
-    return new Program(this.body, this.handlers, args, this.inherited);
+    return new Program(this.body, this.layers, args, this.inherited);
   }
 
   /**
@@ -572,13 +669,14 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   private *iterate(
     args: readonly unknown[],
   ): Generator<AnyEffect, unknown, unknown> {
+    const handlers = this.resolveHandlers();
     const it = this.body(...(this.boundArgs ?? args));
     const frame = Symbol("frame");
     let done = false;
     try {
       let step = it.next();
       while (!step.done) {
-        const outcome = yield* this.perform(step.value, frame);
+        const outcome = yield* this.perform(step.value, frame, handlers);
         if (outcome.kind === "cancel") return outcome.value; // `finally` stops the program
         step =
           outcome.kind === "throw"
@@ -593,7 +691,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       // effects too (a cleanup that logs or awaits), so `return()` can give
       // back an effect instead of `done`. We keep handling effects with the
       // same handlers until the program is done, as in the main loop.
-      if (!done) yield* this.unwind(it, frame);
+      if (!done) yield* this.unwind(it, frame, handlers);
     }
   }
 
@@ -606,18 +704,19 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   private *unwind(
     it: Generator<AnyEffect, unknown, unknown>,
     frame: symbol,
+    handlers: ReadonlyMap<string, HandlerEntry>,
   ): Generator<AnyEffect, void, unknown> {
     let step = it.return(undefined);
     while (!step.done) {
       let outcome: Outcome;
       let yielded = true;
       try {
-        outcome = yield* this.perform(step.value, frame);
+        outcome = yield* this.perform(step.value, frame, handlers);
         yielded = false;
       } finally {
         // If an outer driver stops us mid-perform (e.g. an unhandled effect in
         // a `finally` block), keep unwinding any outer `finally` blocks of `it`.
-        if (yielded) yield* this.unwind(it, frame);
+        if (yielded) yield* this.unwind(it, frame, handlers);
       }
       if (outcome.kind === "cancel") step = it.return(undefined);
       else
@@ -638,10 +737,11 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   private *perform(
     eff: AnyEffect,
     frame: symbol,
+    handlers: ReadonlyMap<string, HandlerEntry>,
   ): Generator<AnyEffect, Outcome, unknown> {
     if (eff.tag === CAPTURE_HANDLERS_TAG) {
       const collected = eff.payload as Map<string, BoundHandler>;
-      for (const [tag, entry] of this.handlers) {
+      for (const [tag, entry] of handlers) {
         if (tag !== CANCEL_FRAME_TAG && !collected.has(tag))
           collected.set(tag, { entry, frame });
       }
@@ -657,7 +757,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       const req = eff.payload as CancelFramePayload;
       if (req.frame === frame) return { kind: "cancel", value: req.value };
     }
-    const local = this.handlers.get(eff.tag);
+    const local = handlers.get(eff.tag);
     const bound = local ? undefined : this.inherited?.get(eff.tag);
     const entry = local ?? bound?.entry;
     let ctl: Control<unknown, unknown>;
@@ -704,7 +804,7 @@ export function withHandlerEnv<R>(
     function* () {
       return yield* prog;
     },
-    new Map(),
+    [],
     undefined,
     env,
   );
