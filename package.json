@@ -1,10 +1,17 @@
 {
   "name": "@saunos/skein",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/saunos/skein.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
-    "dist"
+    "dist",
+    "src"
   ],
   "exports": {
     "./effects": {
