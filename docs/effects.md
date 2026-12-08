@@ -200,11 +200,30 @@ const fetchStatus = program(function* (url: string) {
 const status = await fetchStatus.runAsync("https://example.com");
 ```
 
-`promise` takes a **thunk** `(signal: AbortSignal) => PromiseLike<T>` rather than an already-created `Promise`:
+`promise` takes a **thunk** `(signal: AbortSignal) => T | PromiseLike<T>` rather than an already-created `Promise`:
 
 - A raw `Promise` starts executing immediately on creation, so a test handler could never prevent the side effect.
 - With a thunk, work starts only when the interpreter invokes it—`runAsync()` / `runAsyncWith()` invokes it (passing the run's `AbortSignal`), while a mock handler for `Await` does not.
 - Thunks that don't need the signal can ignore the parameter: `promise(() => res.json())`.
+
+#### Synchronous fast path
+
+The thunk can also return the value itself, not a promise, when the answer is already there. Then the driver resumes the program at once, with no microtask. This is about 2 times faster than an await of a resolved promise (see `bench/README.md`). Use it with the non-waiting methods of the concurrency primitives, and wait only when you must:
+
+```ts
+import { EMPTY } from "@saunos/skein/concurrency";
+
+const permit = yield* promise((signal) => sem.tryAcquire() ?? sem.acquire(signal));
+yield* promise((signal) => queue.trySend(job) || queue.send(job, signal));
+const next = yield* promise((signal) => {
+  const now = queue.tryTake();
+  return now === EMPTY ? queue.take(signal) : now;
+});
+```
+
+- The thunk type is `(signal: AbortSignal) => T | PromiseLike<T>`. Any object with a `then` method counts as a promise.
+- All other rules stay the same: an aborted signal skips the thunk, an abort inside the thunk wins, and a synchronous throw is thrown into the program.
+- A loop whose awaits always take the fast path does not wait for other work. The driver therefore awaits one microtask after 1024 fast-path awaits in a row. To let timers and I/O run too, use `yieldEvery` (see `RunOptions`), which also counts fast-path awaits.
 
 ### `handleAsync` & `handleAllAsync`
 

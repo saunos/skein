@@ -46,6 +46,7 @@ import {
   currentSignal,
   effect,
   getCurrentRun,
+  isPromiseLike,
   resume,
   settleOrAbort,
   withHandlerEnv,
@@ -58,6 +59,7 @@ import {
   type HandlerEnv,
   type Handlers,
   type RunOptions,
+  type Settled,
 } from "./effect.ts";
 import {
   CancelledError,
@@ -351,23 +353,14 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
      * body: each await races `interruptSignal`, and if the signal wins, the
      * handler cancels the body with INTERRUPTED. The body then unwinds, and
      * its cleanup awaits come back here and run shielded.
+     *
+     * Not an `async` function: when the answer is known at once (a thunk
+     * that returns a plain value, or an aborted signal), it returns the
+     * `Control` synchronously, so the driver can take its fast path. An
+     * `async` function would always give a promise.
      */
-    const awaitHandler = async (
-      start: AwaitThunk,
-      outerSignal: AbortSignal,
-    ): Promise<Control<unknown, typeof INTERRUPTED>> => {
-      // Shielded cleanup: either we were interrupted by a task failure, or the
-      // outer driver is unwinding us (its signal is now NEVER_ABORTED/SHIELDED
-      // even though `runSignal` already aborted).
-      if (interrupted || (runSignal.aborted && !outerSignal.aborted)) {
-        interrupted = true;
-        return resume(await start(SHIELDED));
-      }
-      if (scope.signal.aborted) {
-        interrupted = true;
-        return cancel(INTERRUPTED);
-      }
-      const settled = await settleOrAbort(start, interruptSignal);
+    type AwaitControl = Control<unknown, typeof INTERRUPTED>;
+    const toControl = (settled: Settled): AwaitControl => {
       if (
         settled.kind === "aborted" ||
         (settled.kind === "throw" && settled.value instanceof CancelToFrame)
@@ -377,6 +370,29 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
       }
       if (settled.kind === "throw") throw settled.value;
       return resume(settled.value);
+    };
+    const awaitHandler = (
+      start: AwaitThunk,
+      outerSignal: AbortSignal,
+    ): AwaitControl | Promise<AwaitControl> => {
+      // Shielded cleanup: either we were interrupted by a task failure, or the
+      // outer driver is unwinding us (its signal is now NEVER_ABORTED/SHIELDED
+      // even though `runSignal` already aborted).
+      if (interrupted || (runSignal.aborted && !outerSignal.aborted)) {
+        interrupted = true;
+        const value = start(SHIELDED);
+        return isPromiseLike(value)
+          ? Promise.resolve(value).then((v) => resume(v))
+          : resume(value);
+      }
+      if (scope.signal.aborted) {
+        interrupted = true;
+        return cancel(INTERRUPTED);
+      }
+      const settled = settleOrAbort(start, interruptSignal);
+      return settled instanceof Promise
+        ? settled.then(toControl)
+        : toControl(settled);
     };
 
     // Layer `awaitHandler` outside `bodyProg` (which holds `env`) so that
@@ -395,7 +411,15 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
       return yield* bodyProg;
     })
-      .handleAsync(Await, awaitHandler)
+      .handleAsync(
+        Await,
+        // Cast: the public `AsyncHandler` type wants a promise, but the
+        // driver also accepts a `Control` that is returned synchronously.
+        awaitHandler as (
+          start: AwaitThunk,
+          signal: AbortSignal,
+        ) => Promise<AwaitControl>,
+      )
       .interruptibleBy(interruptSignal, () => {
         interrupted = true;
         return INTERRUPTED;

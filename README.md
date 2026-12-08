@@ -120,6 +120,7 @@ await prog.runAsyncWith({ signal: AbortSignal.timeout(1000) }); // rejects with 
 - `interruptAt: "await"` keeps the behavior before 0.2.0: the run stops only at an await, and the code between two awaits cannot be interrupted.
 - `yieldEvery: n` gives the event loop a turn after every `n` handled effects, so that timers, I/O and other tasks can run during a long loop of sync effects. The default is `0` (never).
 - The thunk of `promise` gets the signal of the run, so the work can stop too. A thunk with no parameter also works.
+- A thunk can also return the value itself, not a promise, when the answer is already there (`sem.tryAcquire() ?? sem.acquire(signal)`). The program then resumes at once, without a microtask. See "Synchronous fast path" in `docs/effects.md`.
 - Cleanup is shielded. While the program unwinds, its awaits run to the end and are not raced. Their thunks get a signal that never aborts.
 - If a `finally` block throws during the unwind, the promise rejects with a `SuppressedError`: `error` is the cleanup error, `suppressed` is the `CancelledError`.
 - If the signal has already aborted, the body does not start.

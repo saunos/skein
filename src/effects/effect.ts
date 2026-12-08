@@ -121,12 +121,22 @@ type CancelOf<Ctl> = Ctl extends Cancel<infer C> ? C : never;
  * While the program unwinds after a cancel, the signal never aborts, so
  * cleanup work runs to the end. A thunk with no parameter is also accepted.
  *
+ * The thunk can also return a plain value (not a promise), when the answer
+ * is already there. Then the driver resumes the program at once, with no
+ * microtask: `promise((s) => sem.tryAcquire() ?? sem.acquire(s))`.
+ *
  * The tag is namespaced so it cannot collide with a user-declared effect.
  */
 export type AwaitEffect<T = unknown> = Effect<"skein/Await", AwaitThunk<T>, T>;
 
-/** The payload of `Await`: starts the work, given the signal of the run. */
-export type AwaitThunk<T = unknown> = (signal: AbortSignal) => PromiseLike<T>;
+/**
+ * The payload of `Await`: starts the work, given the signal of the run.
+ * Returns a promise, or the value itself if it is already there (the
+ * synchronous fast path).
+ */
+export type AwaitThunk<T = unknown> = (
+  signal: AbortSignal,
+) => T | PromiseLike<T>;
 
 const AwaitDef = effect("skein/Await")<AwaitThunk, unknown>();
 
@@ -153,7 +163,7 @@ export function promise<T>(start: AwaitThunk<T>): AwaitEffect<T> {
  * options, and while the program unwinds, the signal never aborts.
  */
 export function currentSignal(): AwaitEffect<AbortSignal> {
-  return promise((signal) => Promise.resolve(signal));
+  return promise((signal) => signal);
 }
 
 /**
@@ -172,51 +182,58 @@ export type Settled =
  * Start `start(signal)` and wait for it or for `signal` to abort, whichever
  * comes first. Never rejects.
  *
+ * Returns the result synchronously when it is known at once (the fast
+ * path): the signal has already aborted, the thunk throws synchronously,
+ * the thunk aborts the signal while it runs, or the thunk returns a value
+ * that is not a promise. Otherwise returns a promise of the result.
+ *
  * If the signal has already aborted, the work does not start. If the signal
  * wins, the work is abandoned. A later rejection of it is already handled
  * here (the `then` below), so it never becomes an unhandled rejection.
  * A thunk that throws synchronously counts as a rejection.
- * If the thunk aborts the signal while it runs, the signal wins the race.
+ * If the thunk aborts the signal while it runs, the signal wins.
  */
 export function settleOrAbort(
   start: AwaitThunk,
   signal: AbortSignal,
-): Promise<Settled> {
-  if (signal.aborted) return Promise.resolve({ kind: "aborted" });
+): Settled | Promise<Settled> {
+  if (signal.aborted) return { kind: "aborted" };
 
-  // Listen before `start` runs. `start` is user code, and it can abort the
-  // signal synchronously (directly, or through code that it calls). The
-  // `abort` event fires only once, so a listener that is added after that
-  // never runs, and a run whose work never settles would wait forever.
-  // A signal that cannot abort needs no listener.
-  let aborted: Promise<Settled> | undefined;
-  let onAbort: (() => void) | undefined;
-  if (signal !== NEVER_ABORTED) {
-    const race = Promise.withResolvers<Settled>();
-    aborted = race.promise;
-    onAbort = () => race.resolve({ kind: "aborted" });
-    signal.addEventListener("abort", onAbort, { once: true });
+  let result: unknown;
+  try {
+    result = start(signal);
+  } catch (value) {
+    return { kind: "throw", value };
   }
+  const isPromise = isPromiseLike(result);
+  // A promise from here on is the work. Its rejection is always handled
+  // (the second callback), also if the work is abandoned below.
+  const work: Promise<Settled> | undefined = isPromise
+    ? Promise.resolve(result).then(
+        (value) => ({ kind: "next", value }),
+        (value) => ({ kind: "throw", value }),
+      )
+    : undefined;
+
+  // `start` is user code, and it can abort the signal synchronously
+  // (directly, or through code that it calls). The `abort` event fires only
+  // once, and no listener existed while `start` ran, so check the flag now.
+  // No other code runs between this check and `addEventListener` below,
+  // so an abort cannot be lost. (Checking after the call is cheaper than a
+  // listener around the call: the fast path then needs no listener at all.)
+  if (signal.aborted) return { kind: "aborted" };
+  if (!work) return { kind: "next", value: result };
+
+  // A signal that cannot abort needs no listener and no race.
+  if (signal === NEVER_ABORTED) return work;
+  const { promise: aborted, resolve } = Promise.withResolvers<Settled>();
+  const onAbort = () => resolve({ kind: "aborted" });
+  signal.addEventListener("abort", onAbort, { once: true });
   // Remove the listener when the race ends, so a long-lived signal does
   // not collect one listener for each await.
-  const stopListening = () => {
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  };
-
-  let work: Promise<Settled>;
-  try {
-    work = Promise.resolve(start(signal)).then(
-      (value) => ({ kind: "next", value }),
-      (value) => ({ kind: "throw", value }),
-    );
-  } catch (value) {
-    stopListening();
-    return Promise.resolve({ kind: "throw", value });
-  }
-  if (!aborted) return work;
-  // If `start` aborted the signal, `aborted` is already resolved, and
-  // `work` needs at least one more microtask. So the abort wins the race.
-  return Promise.race([work, aborted]).finally(stopListening);
+  return Promise.race([work, aborted]).finally(() =>
+    signal.removeEventListener("abort", onAbort),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +387,13 @@ export function* cancelToFrame(
   throw new Error("unreachable: cancelToFrame was resumed");
 }
 
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+/**
+ * True if `value` is a promise or another "thenable" (an object with a
+ * `then` method). Await treats every thenable as a promise.
+ *
+ * @internal Not exported from the package entry point.
+ */
+export function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
     value instanceof Promise ||
     (typeof value === "object" &&
@@ -724,6 +747,8 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     const it = this.iterate(args);
     // Set when the driver stops the program. The run throws it after the unwind.
     let stopped: { error: unknown } | undefined;
+    // Awaits in a row that took the synchronous fast path.
+    let syncStreak = 0;
 
     // Move the program one step. Errors from the program itself must
     // propagate, not be thrown back into it, so only this call is in the try.
@@ -768,10 +793,27 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       }
       // The driver knows that the program unwinds, because it called
       // `return()` itself. So that is when the shield goes up.
-      const settled = await settleOrAbort(
+      const pending = settleOrAbort(
         eff.payload as AwaitThunk,
         stopped ? NEVER_ABORTED : signal,
       );
+      let settled: Settled;
+      if (pending instanceof Promise) {
+        settled = await pending;
+        syncStreak = 0;
+      } else {
+        // Fast path: no `await`, so no microtask. Two guards keep a loop of
+        // such awaits from starving other work (see SYNC_AWAIT_BUDGET).
+        settled = pending;
+        if (++syncStreak >= SYNC_AWAIT_BUDGET) {
+          syncStreak = 0;
+          await undefined; // one microtask turn
+        }
+        if (!stopped && ctx.yieldEvery > 0 && ++ctx.ops >= ctx.yieldEvery) {
+          ctx.ops = 0;
+          await nextTurn(); // one event loop turn
+        }
+      }
       if (settled.kind === "aborted")
         step = stop(new CancelledError(signal.reason));
       else if (settled.kind === "throw")
@@ -1125,6 +1167,19 @@ function stepInSlot(
     run.interrupt = previous;
   }
 }
+
+/**
+ * After this many awaits in a row on the synchronous fast path, the driver
+ * awaits once anyway (one microtask).
+ *
+ * Why: before the fast path, every await gave other promise callbacks (other
+ * tasks, resolved sends and takes) a turn. A loop whose awaits always have
+ * their value at once (for example, a producer on a channel that has room)
+ * would otherwise run without any turn for the others. The value only bounds
+ * the starvation. It is large, so that the fast path keeps its gain.
+ * Timers and I/O need a real event loop turn: that is `yieldEvery`.
+ */
+const SYNC_AWAIT_BUDGET = 1024;
 
 /** Resolve after the event loop had one turn (timers and I/O callbacks can run). */
 const nextTurn = () =>

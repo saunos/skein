@@ -78,3 +78,31 @@ a counter). Same machine as the baseline.
   effects about 10% slower at depth 10, because the engine allocated a
   scope object for each loop iteration.
 - Awaits, the semaphore and the pipeline are within run-to-run noise.
+
+## After step 3 (synchronous fast path)
+
+New cases: a thunk that returns a plain value, `tryAcquire` before
+`acquire`, and the pipeline with `trySend` / `tryTake`. Same machine.
+
+| case                               | median ms | ops/s      |
+| ---------------------------------- | --------- | ---------- |
+| sync effect, run, depth 1          | 49.51     | 4,039,415  |
+| sync effect, run, depth 10         | 210.61    | 949,615    |
+| sync effect, runAsync, depth 1     | 58.75     | 3,404,258  |
+| sync effect, runAsync, depth 10    | 219.69    | 910,394    |
+| plain await (reference)            | 2.42      | 41,308,095 |
+| Await, no signal                   | 42.53     | 2,351,489  |
+| Await, with signal                 | 88.61     | 1,128,591  |
+| Await, plain value, with signal    | 38.30     | 2,611,040  |
+| semaphore, plain await (reference) | 7.95      | 12,582,177 |
+| semaphore, Await, with signal      | 94.78     | 1,055,088  |
+| semaphore, tryAcquire fast path    | 39.64     | 2,522,564  |
+| channel pipeline, scoped, 2 tasks  | 172.67    | 289,569    |
+| channel pipeline, trySend/tryTake  | 81.61     | 612,692    |
+
+- An await of a plain value costs about 0.38 µs, against 0.88 µs for an
+  await of a resolved promise with a signal: 2.3 times faster.
+- `tryAcquire` first: 2.4 times faster than `acquire` alone.
+- The pipeline with `trySend` / `tryTake`: 2.1 times faster.
+- Awaits of promises did not change: they still need the race and the
+  microtask.

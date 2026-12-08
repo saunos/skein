@@ -11,9 +11,11 @@ This document covers the cancellation semantics of `runAsyncWith`, shielded clea
 1. **Already aborted before start**: If `signal.aborted` is `true` when `runAsyncWith` is called, the generator body is **never started** and the returned promise rejects immediately with `new CancelledError(signal.reason)`.
 2. **Racing awaits (`settleOrAbort`)**: Each `Await` effect (whether from `promise` or from an async handler) is executed via `settleOrAbort(thunk, activeSignal)`:
    - If `activeSignal.aborted` is already `true`, the thunk is **not called** and `{ kind: "aborted" }` is returned immediately.
-   - Otherwise, `thunk(activeSignal)` is called and raced against `activeSignal`'s `"abort"` event.
+   - Otherwise, `thunk(activeSignal)` is called. Then `activeSignal.aborted` is checked again, because the thunk can abort the signal while it runs, and no listener existed then. If it aborted, the result is `{ kind: "aborted" }`.
+   - **Fast path**: if the thunk returned a value that is not a promise (not a thenable), the result is `{ kind: "next", value }`, **synchronously**. There is no listener and no race, and the driver does not `await`. See "Synchronous Fast Path" below.
+   - Otherwise the promise is raced against `activeSignal`'s `"abort"` event. No code runs between the second check and `addEventListener`, so an abort cannot be lost.
    - The `"abort"` listener is removed in `.finally(...)` so long-lived signals never accumulate listeners across many awaits.
-   - If the thunk throws synchronously, it resolves to `{ kind: "throw", value }` (thrown into the generator at `yield*`).
+   - If the thunk throws synchronously, the result is `{ kind: "throw", value }` (thrown into the generator at `yield*`), synchronously.
    - If the signal wins the race, the abandoned promise still has `.then(...)` handlers attached inside `settleOrAbort`, so a late rejection never becomes an unhandled promise rejection.
 3. **Unwinding & Shielded Cleanup**: When `settleOrAbort` returns `{ kind: "aborted" }`:
    - The driver records `stopped = { error: new CancelledError(signal.reason) }` and calls `it.return(undefined)`.
@@ -23,6 +25,14 @@ This document covers the cancellation semantics of `runAsyncWith`, shielded clea
 4. **Final rejection**: Once the generator finishes unwinding, `runAsyncWith` throws `stopped.error` (`CancelledError`).
 
 Step 2 is one of two interrupt points. The other one is at each handled effect, below. Both lead to the same step 3.
+
+### Synchronous Fast Path
+
+`settleOrAbort` returns `Settled | Promise<Settled>`. The driver `await`s only a promise. When it gets a plain result, it resumes the program in the same JS task. That saves the microtask hop, the `Promise.race` and the abort listener of each await.
+
+- **Microtask budget**: before the fast path, each await gave other promise callbacks a turn. After 1024 fast-path awaits in a row (`SYNC_AWAIT_BUDGET`), the driver awaits once (one microtask). This bounds the starvation of other tasks by a loop whose awaits always have their value.
+- **`yieldEvery`**: fast-path awaits count toward `yieldEvery`, like handled effects, so that timers and I/O also get a turn.
+- **`scoped`**: the Await handler of a `scoped` body is not an `async` function. It returns its `Control` synchronously when it can, so awaits in a `scoped` body also take the fast path. The public `AsyncHandler` type still requires a promise.
 
 ### Interrupt Points (`interruptAt`)
 

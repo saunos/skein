@@ -12,6 +12,11 @@ const awaits = program(function* () {
   for (let i = 0; i < N; i++) yield* promise(() => Promise.resolve(i));
 });
 
+/** The thunk returns the value itself: the synchronous fast path. */
+const syncAwaits = program(function* () {
+  for (let i = 0; i < N; i++) yield* promise(() => i);
+});
+
 /** A signal that can abort, so the driver takes the race path. Nobody aborts it. */
 const live = new AbortController();
 
@@ -27,5 +32,10 @@ export const awaitCases: Case[] = [
     name: "Await, with signal",
     ops: N,
     round: () => awaits.runAsyncWith({ signal: live.signal }),
+  },
+  {
+    name: "Await, plain value, with signal",
+    ops: N,
+    round: () => syncAwaits.runAsyncWith({ signal: live.signal }),
   },
 ];
