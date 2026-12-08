@@ -78,6 +78,12 @@ export interface TaskHandle {
   readonly name: string;
   readonly signal: AbortSignal;
   cancel(reason?: unknown): void;
+  /**
+   * What the task waits on now, for diagnostics (`Scope.snapshot`). A free
+   * text label, or `undefined` when unknown. Plain async code can set it;
+   * effect tasks that `scoped` spawns set it automatically.
+   */
+  waitingOn: string | undefined;
 }
 
 /**
@@ -91,6 +97,8 @@ export class Task<T> implements TaskHandle, AsyncDisposable {
   readonly result: Promise<T>;
   /** Resolves when the task stops, also if it fails. Never rejects, so it is safe to give to `Scope.defer`. */
   readonly settled: Promise<void>;
+  /** What the task waits on now, for diagnostics. See `TaskHandle.waitingOn`. */
+  waitingOn: string | undefined = undefined;
 
   /** Use `Scope.spawn`. The body starts synchronously, running until its first `await`. */
   constructor(
@@ -147,6 +155,10 @@ export class Scope implements AsyncDisposable {
   readonly #controller = new AbortController();
   readonly #stack = new AsyncDisposableStack();
   readonly #parent: Scope | undefined;
+  /** Tasks that have not settled, in spawn order. For `snapshot` only. */
+  readonly #tasks = new Set<Task<unknown>>();
+  /** Child scopes that have not finished their unwind, in creation order. For `snapshot` only. */
+  readonly #children = new Set<Scope>();
   #failure: { error: unknown } | undefined;
   #closing = false;
   readonly signal: AbortSignal;
@@ -199,6 +211,7 @@ export class Scope implements AsyncDisposable {
   child(name: string): Scope {
     this.#assertOpen(`make child scope "${name}"`);
     const child = new Scope(name, this);
+    this.#children.add(child);
     // Use #unwind, not dispose: a failure in the child already got to this
     // scope through #fail, so a rethrow here would report it two times.
     // Errors from the cleanup steps of the child still come through.
@@ -222,6 +235,8 @@ export class Scope implements AsyncDisposable {
     // settles. A scope that runs many short tasks then keeps only one small
     // closure for each finished task, not the task and its result.
     let running: Task<T> | undefined = task;
+    // The same rule for the list that `snapshot` reads: a settled task leaves it.
+    this.#tasks.add(task);
     // A rejection handler here also marks the rejection as handled, so a failed
     // task never becomes an "unhandled rejection". It comes out of dispose instead.
     // A task that ends with `CancelledError` after its signal aborted did what
@@ -229,9 +244,13 @@ export class Scope implements AsyncDisposable {
     // scope. An uncaught `CancelledError` while the task itself was not cancelled
     // (e.g. an internal timeout inside the task) is still a real failure.
     task.result.then(
-      () => (running = undefined),
+      () => {
+        running = undefined;
+        this.#tasks.delete(task);
+      },
       (error) => {
         running = undefined;
+        this.#tasks.delete(task);
         if (!(error instanceof CancelledError && task.signal.aborted))
           this.#fail(error);
       },
@@ -269,7 +288,41 @@ export class Scope implements AsyncDisposable {
     } finally {
       // Every entry has stopped. The abort is for code that holds the signal after this point.
       this.cancel();
+      // Nothing of this scope runs now, so the snapshot of the parent leaves it out.
+      if (this.#parent) this.#parent.#children.delete(this);
     }
+  }
+
+  /**
+   * A tree of what runs in this scope now, for diagnostics: the tasks that
+   * have not settled, and the child scopes that have not finished their
+   * unwind, each in start order. A plain object that you can log or send
+   * as JSON. `formatSnapshot` makes text of it.
+   *
+   * A task is `"cancelling"` when its signal has aborted but it has not
+   * settled yet (it runs its cleanup).
+   */
+  snapshot(): ScopeSnapshot {
+    return {
+      name: this.name,
+      closing: this.#closing,
+      cancelled: this.signal.aborted,
+      tasks: [...this.#tasks].map((task) => ({
+        name: task.name,
+        state: task.signal.aborted ? "cancelling" : "running",
+        ...(task.waitingOn === undefined ? {} : { waitingOn: task.waitingOn }),
+      })),
+      children: [...this.#children].map((child) => child.snapshot()),
+    };
+  }
+
+  /**
+   * `console.log(scope)` and `util.inspect(scope)` in Bun and Node show the
+   * text tree of `formatSnapshot`. The key is the documented symbol that
+   * both runtimes look for.
+   */
+  [Symbol.for("nodejs.util.inspect.custom")](): string {
+    return formatSnapshot(this.snapshot());
   }
 
   /** Unwind the stack, then rethrow the first task failure (see the class comment for `SuppressedError`). */
@@ -290,4 +343,78 @@ export class Scope implements AsyncDisposable {
     if (this.#failure) throw this.#failure.error;
     if (cleanup) throw cleanup.error;
   }
+}
+
+/** One task in a `ScopeSnapshot`. */
+export interface TaskSnapshot {
+  readonly name: string;
+  /** `"cancelling"`: the signal of the task has aborted, but the task has not settled. */
+  readonly state: "running" | "cancelling";
+  /** What the task waits on now (see `TaskHandle.waitingOn`). Absent when unknown. */
+  readonly waitingOn?: string;
+}
+
+/** What `Scope.snapshot` returns: a scope, its running tasks and its child scopes. */
+export interface ScopeSnapshot {
+  readonly name: string;
+  /** True after disposal of the scope started. */
+  readonly closing: boolean;
+  /** True when the signal of the scope has aborted. */
+  readonly cancelled: boolean;
+  readonly tasks: readonly TaskSnapshot[];
+  readonly children: readonly ScopeSnapshot[];
+}
+
+/**
+ * Make an indented text tree of a snapshot, for logs:
+ *
+ *   scope "server" (open)
+ *   ├─ task "accept" running, waiting on skein/Await
+ *   └─ scope "conn-42" (cancelled)
+ *      └─ task "handler" cancelling, waiting on db/Query
+ *
+ * Tasks come before child scopes. Names are quoted as JSON strings, so a
+ * name with a quote or a line break cannot break the tree.
+ */
+export function formatSnapshot(snapshot: ScopeSnapshot): string {
+  return snapshotLines(snapshot).join("\n");
+}
+
+/**
+ * The lines of one scope: its own line, then its tasks and child scopes as
+ * the branches of a tree. Recursive: the lines of a child scope come back
+ * without indentation, and this level puts the branch characters in front
+ * of them. The last entry gets "└─" and spaces below it; the others get
+ * "├─" and a "│" line below them.
+ */
+function snapshotLines(scope: ScopeSnapshot): string[] {
+  const entries: string[][] = [
+    ...scope.tasks.map((task) => [formatTask(task)]),
+    ...scope.children.map((child) => snapshotLines(child)),
+  ];
+  const lines = [scopeLine(scope)];
+  entries.forEach((entry, i) => {
+    const last = i === entries.length - 1;
+    entry.forEach((line, j) => {
+      const branch = j === 0 ? (last ? "└─ " : "├─ ") : last ? "   " : "│  ";
+      lines.push(branch + line);
+    });
+  });
+  return lines;
+}
+
+/** The first line of a scope: its name and its state. */
+function scopeLine(scope: ScopeSnapshot): string {
+  const states = [
+    ...(scope.closing ? ["closing"] : []),
+    ...(scope.cancelled ? ["cancelled"] : []),
+  ];
+  return `scope ${JSON.stringify(scope.name)} (${states.length ? states.join(", ") : "open"})`;
+}
+
+/** The line of a task: its name, its state and what it waits on. */
+function formatTask(task: TaskSnapshot): string {
+  const waiting =
+    task.waitingOn === undefined ? "" : `, waiting on ${task.waitingOn}`;
+  return `task ${JSON.stringify(task.name)} ${task.state}${waiting}`;
 }

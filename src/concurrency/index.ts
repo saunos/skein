@@ -9,4 +9,7 @@ export {
   onAbort,
   sleep,
   CancelledError,
+  formatSnapshot,
+  type ScopeSnapshot,
+  type TaskSnapshot,
 } from "./scope.ts";

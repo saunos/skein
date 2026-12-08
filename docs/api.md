@@ -105,11 +105,13 @@ Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
 | `defer(onDispose)` | `(onDispose: () => PromiseLike<void> \| void) => void` | Registers a cleanup function on the stack. |
 | `child(name)` | `(name: string) => Scope` | Creates a linked child scope and pushes it onto the stack. |
 | `cancel(reason?)` | `(reason?: unknown) => void` | Aborts `this.signal` (and all tasks/child scopes). |
+| `snapshot()` | `() => ScopeSnapshot` | A tree of the tasks that have not settled and the child scopes that have not finished their unwind, in start order. For diagnostics. |
+| `[Symbol.for("nodejs.util.inspect.custom")]()` | `() => string` | `console.log(scope)` in Bun and Node shows `formatSnapshot(scope.snapshot())`. |
 | `[Symbol.asyncDispose]()` | `() => Promise<void>` | Unwinds the stack in LIFO order, then rethrows the first task failure (or `SuppressedError` if cleanup also failed). |
 
 ### `Task<T>` (`implements TaskHandle, AsyncDisposable`) & `TaskHandle`
 
-`TaskHandle` exposes `{ readonly name: string; readonly signal: AbortSignal; cancel(reason?: unknown): void }`.
+`TaskHandle` exposes `{ readonly name: string; readonly signal: AbortSignal; cancel(reason?: unknown): void; waitingOn: string | undefined }`. `waitingOn` is a free text label of what the task waits on now, for `Scope.snapshot`. Plain async code can set it. Effect tasks of `scoped` set it automatically.
 
 `Task<T>` adds:
 
@@ -145,6 +147,12 @@ Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
 | `onAbort` | `onAbort(signal: AbortSignal \| undefined, fn: () => void): Disposable` | Adds a `{ once: true }` abort listener; disposing removes it. |
 | `hold` | `hold<K, V>(map: Map<K, V>, key: K, value: V): Disposable` | Sets `map.set(key, value)` and deletes `key` on dispose if unchanged. |
 | `CancelledError` | `class CancelledError extends Error` (`readonly reason?: unknown`, `name = "CancelledError"`) | Error thrown when a run stops due to `AbortSignal` cancellation. |
+| `formatSnapshot` | `formatSnapshot(snapshot: ScopeSnapshot): string` | An indented text tree of a snapshot, for logs. Names are quoted as JSON strings. |
+
+### Snapshot Types
+
+- `ScopeSnapshot` — `{ readonly name: string; readonly closing: boolean; readonly cancelled: boolean; readonly tasks: readonly TaskSnapshot[]; readonly children: readonly ScopeSnapshot[] }`
+- `TaskSnapshot` — `{ readonly name: string; readonly state: "running" | "cancelling"; readonly waitingOn?: string }`. `"cancelling"`: the signal of the task has aborted, but the task has not settled.
 
 ---
 

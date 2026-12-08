@@ -87,6 +87,30 @@ When a spawned task finishes early, the scope clears its reference to the `Task`
   - `err.suppressed` = first task failure
 - **Closed / cancelled scopes reject new work**: Calling `spawn` on a cancelled or closing scope throws immediately.
 
+### Diagnostics: `snapshot()` and `formatSnapshot`
+
+`scope.snapshot()` returns a plain object tree of what runs in the scope now: the tasks that have not settled and the child scopes that have not finished their unwind, each in start order. A task is `"cancelling"` when its signal has aborted but it has not settled yet. `task.waitingOn` is a free text label that you can set, to show what the task waits on:
+
+```ts
+import { Scope, formatSnapshot, sleep } from "@saunos/skein/concurrency";
+
+await using server = new Scope("server");
+server.spawn("accept", async (task) => {
+  task.waitingOn = "socket accept";
+  await sleep(10_000, task.signal);
+});
+const conn = server.child("conn-42");
+conn.spawn("handler", (task) => sleep(10_000, task.signal));
+
+console.log(formatSnapshot(server.snapshot()));
+// scope "server" (open)
+// ├─ task "accept" running, waiting on socket accept
+// └─ scope "conn-42" (open)
+//    └─ task "handler" running
+```
+
+`console.log(scope)` shows the same text, because `Scope` implements `Symbol.for("nodejs.util.inspect.custom")`. The snapshot is a plain object, so you can also send it as JSON (for example, from a debug endpoint).
+
 ## `Channel<T>`, `CLOSED` & `EMPTY`
 
 `Channel<T>` is a bounded async FIFO queue (Go-style channel) with backpressure and `AbortSignal` cancellation.
