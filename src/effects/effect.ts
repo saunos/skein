@@ -553,16 +553,21 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * every effect has a handler and none of them is async (`E` is `never`).
    */
   run(this: Program<never, R, Args>, ...args: Args): R {
+    const ctx: RunContext = { signal: NEVER_ABORTED, shielded: false };
     const it = this.iterate(args);
-    let step = it.next();
+    let step = enterRun(ctx, () => it.next());
     while (!step.done && step.value.tag === CAPTURE_HANDLERS_TAG) {
-      step = it.next(step.value.payload);
+      const payload = step.value.payload;
+      step = enterRun(ctx, () => it.next(payload));
     }
     if (step.done) return step.value as R;
     // Stop the program. A `finally` block that performs an effect gets
     // nothing here (no handler can answer it), so each further `return()`
     // stops that block too, until the program is done.
-    for (let s = it.return(undefined); !s.done; s = it.return(undefined));
+    ctx.shielded = true;
+    enterRun(ctx, () => {
+      for (let s = it.return(undefined); !s.done; s = it.return(undefined));
+    });
     throw new UnhandledEffectError(step.value);
   }
 
@@ -599,15 +604,17 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   ): Promise<R> {
     const signal = options.signal ?? NEVER_ABORTED;
     if (signal.aborted) throw new CancelledError(signal.reason);
+    const ctx: RunContext = { signal, shielded: false };
     const it = this.iterate(args);
     // Set when the driver stops the program. The run throws it after the unwind.
     let stopped: { error: unknown } | undefined;
 
     // Move the program one step. Errors from the program itself must
     // propagate, not be thrown back into it, so only this call is in the try.
+    // `enterRun` makes `ctx` the current run while the program executes.
     const advance = (move: () => IteratorResult<AnyEffect, unknown>) => {
       try {
-        return move();
+        return enterRun(ctx, move);
       } catch (error) {
         if (stopped)
           throw new SuppressedError(
@@ -622,6 +629,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       // The first reason to stop wins. A second one (an unhandled effect in a
       // `finally` block) only stops that block.
       stopped ??= { error };
+      ctx.shielded = true;
       return advance(() => it.return(undefined));
     };
 
@@ -827,6 +835,69 @@ export function catchExternalCancel<R>(
       return cancel(new CancelToFrame(frame, value));
     },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Run context register
+// ---------------------------------------------------------------------------
+
+/**
+ * What code inside a run (a program body, `perform`, a sync handler) can
+ * know about the run that drives it. The driver makes one for each run.
+ *
+ * @internal Not exported from the package entry point.
+ */
+export interface RunContext {
+  /** The signal of the run. `NEVER_ABORTED` under `run()` and `runAsync()` without a signal. */
+  readonly signal: AbortSignal;
+  /**
+   * True after the driver stopped the program, while it unwinds the
+   * `finally` blocks. Cleanup must then run to the end.
+   */
+  shielded: boolean;
+}
+
+/**
+ * The context of the innermost run that is executing now. This is a
+ * "dynamic register": a module-level variable that the driver sets before
+ * it resumes the program and restores after.
+ *
+ * Why this is correct: JS runs on one thread, and a generator only runs
+ * inside the `next()` / `throw()` / `return()` call that resumes it. All
+ * code between two driver steps runs inside `enterRun`, so it sees the
+ * context of its own run. A run that starts inside another run (a sync
+ * `run()` in a handler, or a task that `spawn` starts) saves the outer
+ * value and restores it, so the register always holds the innermost run.
+ *
+ * Why not pass the context as an argument: a nested `yield* prog` enters
+ * `iterate([])` through `[Symbol.iterator]`, which takes no arguments, and
+ * `Program` objects are shared between runs.
+ */
+let currentRun: RunContext | undefined;
+
+/**
+ * Get the context of the run that executes the caller, or `undefined`
+ * outside of a driver step (for example, inside an async handler after its
+ * first `await`).
+ *
+ * @internal Not exported from the package entry point.
+ */
+export function getCurrentRun(): RunContext | undefined {
+  return currentRun;
+}
+
+/**
+ * Call `step` with `run` as the current run, and restore the previous run
+ * after, also when `step` throws.
+ */
+function enterRun<T>(run: RunContext, step: () => T): T {
+  const previous = currentRun;
+  currentRun = run;
+  try {
+    return step();
+  } finally {
+    currentRun = previous;
+  }
 }
 
 /** Options of `runAsyncWith`. */

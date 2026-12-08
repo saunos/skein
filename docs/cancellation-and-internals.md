@@ -67,6 +67,18 @@ Key mechanics inside `src/effects/effect.ts`:
 - **Lazy async handlers**: When a handler entry has `async: true`, `perform` yields `promise((signal) => entry.fn(eff.payload, signal))` rather than calling `entry.fn` immediately. That guarantees the outermost driver supplies the right `AbortSignal` (or `NEVER_ABORTED` during cleanup) and skips invocation if already aborted.
 - **Unwinding nested `finally` blocks**: Inside `unwind(it, frame)`, calling `perform` is itself wrapped in `try { ...; yielded = false } finally { if (yielded) yield* this.unwind(it, frame) }`. If an outer driver abandons `perform` mid-cleanup (for example, an unhandled effect inside an inner `finally` block), outer `finally` blocks of `it` still get driven to completion.
 
+### Run Context Register
+
+Sync effects never reach the driver. Nested `Program` frames handle them in `perform`. So that `perform` and the program body can know which run drives them, the driver keeps a module-level register, `currentRun` (read with the internal `getCurrentRun()`).
+
+- `run` and `runAsyncWith` each make one `RunContext` (`signal`, `shielded`) for each run.
+- The driver sets the register before each `next()` / `throw()` / `return()` call on the program and restores the previous value after it, also when the call throws (`enterRun`).
+- This is correct because JS runs on one thread, and a generator runs only inside the call that resumes it. A run that starts inside another run (a sync `run()` in a handler, or a task that `spawn` starts) saves the outer value and restores it. Thus the register always holds the innermost run.
+- `shielded` becomes `true` when the driver stops the program. It stays `true` while the `finally` blocks run.
+- Outside a driver step the register is `undefined`. An example is an async handler after its first `await`.
+
+The context is not passed as an argument, because a nested `yield* prog` enters `iterate([])` through `[Symbol.iterator]`, which takes no arguments. Also, one `Program` object can be in many runs.
+
 ## How `scoped` Shares Handlers & Routes Cross-Task Cancels
 
 Spawned tasks run concurrently on independent `runAsyncWith` drivers rather than on the parent generator's call stack. Two internal effects in `src/effects/effect.ts` bridge this gap transparently:
