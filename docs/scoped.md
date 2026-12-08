@@ -41,7 +41,7 @@ Because `scoped` manages async scope disposal, the returned `Program` always inc
 
 ## Scope Effects
 
-All six helpers are exported from `@saunos/skein/effects`:
+All seven helpers are exported from `@saunos/skein/effects`:
 
 | Helper | Yields | Resumes with | Behavior |
 | --- | --- | --- | --- |
@@ -51,6 +51,7 @@ All six helpers are exported from `@saunos/skein/effects`:
 | `acquire(make)` / `acquire(make, release)` | `AcquireEffect<T>` | `T` | Lazily runs `make(signal)` (sync or async) and registers the resource on the scope stack for LIFO disposal (`scope.use` for disposables, `scope.adopt` with `release` for arbitrary values). If cancelled mid-acquire, disposes the resource immediately. |
 | `defer(fn)` | `DeferEffect` | `void` | Pushes a sync or async cleanup callback onto the scope stack. |
 | `child<E>(name)` | `ChildEffect<E>` | `ScopeHandle<E>` | Creates a nested scope handle for non-effect imperative code (callbacks, event handlers, HTTP request handlers). |
+| `scopeSnapshot()` | `ScopeSnapshotEffect` | `ScopeSnapshot` | The snapshot of the enclosing scope: running tasks, what each one waits on, and child scopes. See "Diagnostics" below. |
 
 `scoped(body)` also accepts an omitted name—when omitted, it uses `body.name` if the generator is named, or `"anonymous"` otherwise.
 
@@ -155,6 +156,30 @@ The parent `scoped` owns disposal of the child scope. Once the parent `scoped` f
 - **Body failure + scope failure**: If the body threw error `B` and scope disposal also failed with error `S` (and `B !== S`), `scoped` throws `SuppressedError(S, B, ...)`. If the body was merely interrupted by the task failure, the task error `S` is thrown directly.
 - **Run cancellation**: Aborting the signal passed to `runAsyncWith({ signal })` cancels the `Scope` immediately (all tasks see the abort together), unwinds the scope via shielded disposal, and rejects with `CancelledError`.
 - **Nested `scoped`**: A `scoped` program nested via `yield* innerScoped` behaves like any other program—if `innerScoped` fails, its error is thrown at the outer `yield*` site where the outer body can `try`/`catch` it without necessarily failing the outer scope.
+
+## Diagnostics: What Does Each Task Wait On?
+
+Each task that `scoped` spawns runs with an `onSuspend` hook, which keeps `task.waitingOn` up to date. So a snapshot of the scope shows what each task waits on now:
+
+- the `label` of `promise(thunk, label)`, or `skein/Await` without a label;
+- the tag of an effect that an async handler handles, for example `db/Query`;
+- `skein/join("worker")` while a task waits in `join(worker)`;
+- `skein/yield` during a `yieldEvery` turn.
+
+Awaits on the synchronous fast path never wait, so they do not change the label.
+
+```ts
+const server = scoped("server", function* () {
+  yield* spawn("accept", acceptLoop);
+  const requests = yield* child("requests");
+  debugEndpoint.onRequest(() => formatSnapshot(requests.snapshot())); // from outside code
+  // ...
+  const snap = yield* scopeSnapshot(); // from the body or a task
+  yield* Log(formatSnapshot(snap));
+});
+```
+
+`scopeSnapshot()` gives the snapshot of the scope that runs the program: the body or a task. `ScopeHandle.snapshot()` (from `child`) works from code that is not an effect, also after the scope closed. `formatSnapshot` comes from `@saunos/skein/concurrency`.
 
 ## Caveat: Recording Committed Work on Cancellation
 

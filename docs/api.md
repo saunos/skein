@@ -26,9 +26,9 @@ Returns `Resume<void>` or `Resume<T>`. Tells the driver to resume the suspended 
 
 Returns `Cancel<C>`. Tells the driver to unwind the generator (running `finally` blocks) and return `value` as the frame's result, widening the program's return type to `R | C`.
 
-#### `promise<T>(start: (signal: AbortSignal) => PromiseLike<T>): AwaitEffect<T>`
+#### `promise<T>(start: (signal: AbortSignal) => T | PromiseLike<T>, label?: string): AwaitEffect<T>`
 
-Yields an `AwaitEffect<T>` (`tag: "skein/Await"`). Invoked lazily by `runAsync()` / `runAsyncWith()` with the run's `AbortSignal` (or a non-aborting signal during shielded cleanup).
+Yields an `AwaitEffect<T>` (`tag: "skein/Await"`). Invoked lazily by `runAsync()` / `runAsyncWith()` with the run's `AbortSignal` (or a non-aborting signal during shielded cleanup). A thunk that returns a plain value takes the synchronous fast path. `label` names the wait for diagnostics (`RunOptions.onSuspend`, `TaskSnapshot.waitingOn`); the default is `skein/Await`.
 
 ### `Program<E, R, Args>`
 
@@ -55,8 +55,11 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 | `signal?: AbortSignal` | none (never aborts) | Aborting it cancels the run. |
 | `interruptAt?: "await" \| "effect"` | `"effect"` | `"effect"`: the run stops at the next await or the next handled effect after the signal aborts. `"await"`: only at the next await (the behavior before 0.2.0). |
 | `yieldEvery?: number` | `0` | Give the event loop a turn (`setImmediate`) after this many handled effects. `0` means never. Must be an integer >= 0. Throws `RangeError` otherwise. |
+| `onSuspend?: (label: string \| undefined) => void` | none | Diagnostics hook: called with a label when the driver starts to wait on a promise, and with `undefined` when the wait ends. Not called on the synchronous fast path. Its errors are ignored. |
 
-`scoped` tasks use the `interruptAt` and `yieldEvery` of the run. Cleanup after a stop runs to the end in both modes.
+`scoped` tasks use the `interruptAt` and `yieldEvery` of the run, and their own `onSuspend`, which keeps `Task.waitingOn` up to date. Cleanup after a stop runs to the end in both modes.
+
+Wait labels: the `label` of `promise`, else `skein/Await`; the tag of an effect that an async handler handles (for example `db/Query`); `skein/join("<task name>")` for `join`; `skein/scope/dispose` while `scoped` waits for its scope to unwind; `skein/yield` for a `yieldEvery` turn.
 
 ### Scope Effects
 
@@ -69,6 +72,7 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 | `acquire` | `acquire(make)` / `acquire(make, release)` → `AcquireEffect<T>` | Lazily runs `make(signal)` (sync or async) and registers the resource on the scope stack (`use` for disposables, `adopt` with `release` for arbitrary resources). Disposes immediately if cancelled mid-acquire. |
 | `defer` | `defer(onDispose: () => PromiseLike<void> \| void): DeferEffect` | Pushes a cleanup callback onto the scope's LIFO disposal stack; resumes with `void`. |
 | `child` | `child<E extends AnyEffect = never>(name: string): ChildEffect<E>` | Creates a nested child scope for imperative code; resumes with `ScopeHandle<E>`. |
+| `scopeSnapshot` | `scopeSnapshot(): ScopeSnapshotEffect` | Resumes with the `ScopeSnapshot` of the enclosing scope (see `Scope.snapshot`). |
 
 ### Exported Types (`@saunos/skein/effects`)
 
@@ -80,9 +84,10 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 - `AcquireEffect<T>` — `Effect<"skein/scope/acquire", AcquireRequest<T>, T>`
 - `DeferEffect` — `Effect<"skein/scope/defer", () => PromiseLike<void> | void, void>`
 - `ChildEffect<E>` — `Effect<"skein/scope/child", string, ScopeHandle<E>>`
+- `ScopeSnapshotEffect` — `Effect<"skein/scope/snapshot", void, ScopeSnapshot>`
 - `ScopeEffectOf<E>` — union of scope effects bounded to `E`
 - `ScopeEffect` — `ScopeEffectOf<any>`
-- `ScopeHandle<E>` — `{ readonly name: string; readonly signal: AbortSignal; spawn<R>(program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; cancel(reason?: unknown): void }`
+- `ScopeHandle<E>` — `{ readonly name: string; readonly signal: AbortSignal; spawn<R>(program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; spawn<R>(name: string, program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>): Task<R>; cancel(reason?: unknown): void; snapshot(): ScopeSnapshot }`
 
 ---
 

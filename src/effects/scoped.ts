@@ -65,7 +65,9 @@ import {
   CancelledError,
   Scope,
   onAbort,
+  type ScopeSnapshot,
   type Task,
+  type TaskHandle,
 } from "../concurrency/scope.ts";
 
 // ---------------------------------------------------------------------------
@@ -114,13 +116,21 @@ export interface ChildEffect<E extends AnyEffect = AnyEffect> extends Effect<
   ScopeHandle<E>
 > {}
 
+/** Get a snapshot of the enclosing scope, for diagnostics. */
+export type ScopeSnapshotEffect = Effect<
+  "skein/scope/snapshot",
+  void,
+  ScopeSnapshot
+>;
+
 /** Scope effects whose nested spawns and child handles are bounded to effects in `E` (plus Await and scope effects). */
 export type ScopeEffectOf<E extends AnyEffect = never> =
   | SpawnEffect<E | AwaitEffect | ScopeEffectOf<E>, any>
   | UseEffect<any>
   | AcquireEffect<any>
   | DeferEffect
-  | ChildEffect<E>;
+  | ChildEffect<E>
+  | ScopeSnapshotEffect;
 
 /** Any scope effect. */
 export type ScopeEffect = ScopeEffectOf<any>;
@@ -145,6 +155,8 @@ export interface ScopeHandle<E extends AnyEffect> {
     program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>,
   ): Task<R>;
   cancel(reason?: unknown): void;
+  /** What runs in this scope now (see `Scope.snapshot`). Works also after the scope closed. */
+  snapshot(): ScopeSnapshot;
 }
 
 // Each helper is generic per call (as `promise` is), so each effect resumes
@@ -163,6 +175,7 @@ const DeferDef = effect("skein/scope/defer")<
   void
 >();
 const ChildDef = effect("skein/scope/child")<string, ScopeHandle<AnyEffect>>();
+const SnapshotDef = effect("skein/scope/snapshot")<void, ScopeSnapshot>();
 
 /**
  * Start `program` as a task of the enclosing scope, and get its `Task`.
@@ -194,7 +207,7 @@ export function spawn<E extends AnyEffect, R>(
 
 /** Wait for a task, and get its result. Rejects as the task does. */
 export function join<R>(task: Task<R>): AwaitEffect<R> {
-  return promise(() => task.result);
+  return promise(() => task.result, `skein/join(${JSON.stringify(task.name)})`);
 }
 
 /** Put `resource` on the stack of the scope, and get it back. The scope disposes it when it unwinds. */
@@ -257,6 +270,15 @@ export function child<E extends AnyEffect = never>(
   name: string,
 ): ChildEffect<E> {
   return ChildDef(name) as unknown as ChildEffect<E>;
+}
+
+/**
+ * Get a snapshot of the enclosing scope: its running tasks (with what each
+ * one waits on) and its child scopes. For diagnostics; give it to
+ * `formatSnapshot` from `@saunos/skein/concurrency` for a text tree.
+ */
+export function scopeSnapshot(): ScopeSnapshotEffect {
+  return SnapshotDef() as ScopeSnapshotEffect;
 }
 
 // ---------------------------------------------------------------------------
@@ -498,9 +520,10 @@ function* disposeShielded(scope: Scope) {
   );
   let outcome: Awaited<typeof disposing> | undefined;
   try {
-    outcome = yield* promise(() => disposing);
+    outcome = yield* promise(() => disposing, "skein/scope/dispose");
   } finally {
-    if (!outcome) outcome = yield* promise(() => disposing);
+    if (!outcome)
+      outcome = yield* promise(() => disposing, "skein/scope/dispose");
   }
   return outcome;
 }
@@ -521,7 +544,7 @@ function scopeHandlers(
       const options = inheritedRunOptions();
       return resume(
         scope.spawn(name, (task) =>
-          runTask(program, scope, env, { ...options, signal: task.signal }),
+          runTask(program, scope, env, taskRunOptions(options, task)),
         ),
       );
     },
@@ -533,6 +556,7 @@ function scopeHandlers(
     ),
     [ChildDef.tag]: (name: string) =>
       resume(handleOf(scope.child(name), env, inheritedRunOptions())),
+    [SnapshotDef.tag]: () => resume(scope.snapshot()),
   };
 }
 
@@ -596,6 +620,24 @@ function acquireHandler(scope: Scope) {
 type InheritedRunOptions = Pick<RunOptions, "interruptAt" | "yieldEvery">;
 
 /**
+ * The options of the run of one task: the inherited options, the signal of
+ * the task, and a hook that keeps `task.waitingOn` up to date for
+ * `Scope.snapshot`.
+ */
+function taskRunOptions(
+  options: InheritedRunOptions,
+  task: TaskHandle,
+): RunOptions {
+  return {
+    ...options,
+    signal: task.signal,
+    onSuspend: (label) => {
+      task.waitingOn = label;
+    },
+  };
+}
+
+/**
  * Get the options of the run that executes the caller, for a task that the
  * caller spawns. The options are run-wide: a task, also in a nested
  * `scoped`, uses the values of the run. Outside of a run, the defaults.
@@ -657,12 +699,13 @@ function handleOf(
         ? (maybeProgram as Program<AnyEffect, R, []>)
         : nameOrProgram;
     return scope.spawn(name, (task) =>
-      runTask(program, scope, env, { ...options, signal: task.signal }),
+      runTask(program, scope, env, taskRunOptions(options, task)),
     );
   }
   return {
     name: scope.name,
     signal: scope.signal,
+    snapshot: () => scope.snapshot(),
     spawn: spawnInChild,
     cancel: (reason) => scope.cancel(reason),
   };

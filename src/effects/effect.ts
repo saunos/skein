@@ -152,9 +152,33 @@ export const Await: { readonly tag: "skein/Await" } = AwaitDef;
  *
  * Generic per call (unlike `effect(...)` defs) so each await resumes with its
  * own promise's type.
+ *
+ * `label` names what the await waits on, for diagnostics: the driver gives
+ * it to `RunOptions.onSuspend`, and a task in `scoped` shows it in the scope
+ * snapshot (`waitingOn`). Without a label, it is `skein/Await`.
  */
-export function promise<T>(start: AwaitThunk<T>): AwaitEffect<T> {
-  return AwaitDef(start) as AwaitEffect<T>;
+export function promise<T>(start: AwaitThunk<T>, label?: string): AwaitEffect<T> {
+  const eff = AwaitDef(start) as AwaitEffect<T>;
+  // The label is a runtime-only property, not part of the `AwaitEffect`
+  // type, so that the type stays the same for every Await.
+  if (label !== undefined) (eff as Labeled).label = label;
+  return eff;
+}
+
+/** An Await effect object that `promise` gave a label. */
+interface Labeled {
+  label?: string;
+}
+
+/**
+ * The diagnostic label of an effect that leads to a wait: the label of an
+ * Await (or `skein/Await`), or the tag of any other effect (an effect with
+ * an async handler waits on that handler).
+ */
+function labelOf(eff: AnyEffect): string {
+  return eff.tag === Await.tag
+    ? ((eff as Labeled).label ?? Await.tag)
+    : eff.tag;
 }
 
 /**
@@ -749,6 +773,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     let stopped: { error: unknown } | undefined;
     // Awaits in a row that took the synchronous fast path.
     let syncStreak = 0;
+    // A diagnostics hook must not break the run: if it throws, the program
+    // would stay suspended and never unwind. So its errors are ignored.
+    const notifySuspend = (label: string | undefined) => {
+      try {
+        options.onSuspend?.(label);
+      } catch {}
+    };
 
     // Move the program one step. Errors from the program itself must
     // propagate, not be thrown back into it, so only this call is in the try.
@@ -799,7 +830,9 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       );
       let settled: Settled;
       if (pending instanceof Promise) {
+        notifySuspend(labelOf(eff));
         settled = await pending;
+        notifySuspend(undefined);
         syncStreak = 0;
       } else {
         // Fast path: no `await`, so no microtask. Two guards keep a loop of
@@ -987,8 +1020,11 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       if (entry.async) {
         // Yield as a lazy Await thunk so the driver passes its AbortSignal and
         // skips invoking the handler if the signal has already aborted.
-        ctl = (yield promise((signal) =>
-          entry.fn(eff.payload, signal),
+        // The label of the original effect goes with the thunk, so that
+        // diagnostics name what really waits, not the wrapper Await.
+        ctl = (yield promise(
+          (signal) => entry.fn(eff.payload, signal),
+          labelOf(eff),
         )) as Control<unknown, unknown>;
       } else {
         ctl = entry.fn(eff.payload);
@@ -1223,7 +1259,7 @@ function checkpoint(): AnyEffect | undefined {
   }
   if (run.yieldEvery > 0 && ++run.ops >= run.yieldEvery) {
     run.ops = 0;
-    return promise(nextTurn);
+    return promise(nextTurn, "skein/yield");
   }
   return undefined;
 }
@@ -1261,6 +1297,16 @@ export interface RunOptions {
    * `scoped` and its tasks use the value of the run.
    */
   readonly yieldEvery?: number;
+  /**
+   * Diagnostics hook. The driver calls it with a label when it starts to
+   * wait on a promise, and with `undefined` when the wait ends. Awaits that
+   * take the synchronous fast path do not call it. The label is the one of
+   * `promise(thunk, label)`, `skein/Await` without one, the tag of an
+   * effect that an async handler handles, or `skein/yield` for a
+   * `yieldEvery` turn. `scoped` uses it to fill `Task.waitingOn`. It must
+   * be cheap; its errors are ignored.
+   */
+  readonly onSuspend?: (label: string | undefined) => void;
 }
 
 /** What `perform` tells the frame to do with its program next. */

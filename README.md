@@ -208,6 +208,7 @@ The rules:
 - When the body ends, the scope unwinds its stack in reverse order, as a `Scope` does. A `scoped` program is therefore async: run it with `runAsync` or `runAsyncWith`.
 - If a task fails, the scope aborts. The body stops at its next await or its next handled effect, its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).
 - Tasks use the `interruptAt` and `yieldEvery` options of the run.
+- `yield* scopeSnapshot()` (or `handle.snapshot()` on a `child` handle) shows the running tasks and what each one waits on. `formatSnapshot` makes a text tree of it, and `console.log(scope)` prints the same tree for a plain `Scope`.
 - A cancel of the run is a hard stop. All tasks see the abort at the same time. Then the scope unwinds, and the run rejects with `CancelledError`.
 - A task that ends with `CancelledError` after being cancelled is not a failure of the scope. A task that is stopped does not return a value: its `result` rejects with `CancelledError`.
 
