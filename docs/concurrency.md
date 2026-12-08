@@ -87,12 +87,12 @@ When a spawned task finishes early, the scope clears its reference to the `Task`
   - `err.suppressed` = first task failure
 - **Closed / cancelled scopes reject new work**: Calling `spawn` on a cancelled or closing scope throws immediately.
 
-## `Channel<T>` & `CLOSED`
+## `Channel<T>`, `CLOSED` & `EMPTY`
 
 `Channel<T>` is a bounded async FIFO queue (Go-style channel) with backpressure and `AbortSignal` cancellation.
 
 ```ts
-import { CLOSED, Channel } from "@saunos/skein/concurrency";
+import { CLOSED, Channel, EMPTY } from "@saunos/skein/concurrency";
 
 using ch = new Channel<string>(4); // closes automatically at end of block
 
@@ -100,6 +100,7 @@ const ok = await ch.send("hello", signal); // waits if full; false if closed or 
 const pushed = ch.trySend("world");        // never waits; false if full or closed
 
 const item = await ch.take(signal);        // waits if empty; CLOSED if closed+drained or aborted
+const now = ch.tryTake();                  // never waits; EMPTY if open and empty
 if (item !== CLOSED) {
   console.log(item);
 }

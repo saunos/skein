@@ -1,4 +1,4 @@
-export { CLOSED, Channel } from "./channel.ts";
+export { CLOSED, Channel, EMPTY } from "./channel.ts";
 export { type Permit, Semaphore } from "./semaphore.ts";
 export { Watch, type WatchSubscription } from "./watch.ts";
 export {

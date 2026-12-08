@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { CLOSED, Channel } from "../src/concurrency/channel.ts";
+import { CLOSED, Channel, EMPTY } from "../src/concurrency/channel.ts";
 
 /** Resolves on the next macrotask: lets pending promise callbacks run. */
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -91,5 +91,35 @@ describe("Channel", () => {
       leaked = ch;
     }
     expect(leaked.closed).toBe(true);
+  });
+});
+
+describe("Channel.tryTake", () => {
+  test("gives a buffered value, EMPTY when open and empty, CLOSED when closed and drained", () => {
+    const ch = new Channel<number>(2);
+    expect(ch.tryTake()).toBe(EMPTY);
+    ch.trySend(1);
+    expect(ch.tryTake()).toBe(1);
+    expect(ch.tryTake()).toBe(EMPTY);
+    ch.trySend(2);
+    ch.close();
+    expect(ch.tryTake()).toBe(2);
+    expect(ch.tryTake()).toBe(CLOSED);
+  });
+
+  test("undefined is a value, not EMPTY", () => {
+    const ch = new Channel<undefined>(1);
+    ch.trySend(undefined);
+    expect(ch.tryTake()).toBeUndefined();
+    expect(ch.tryTake()).toBe(EMPTY);
+  });
+
+  test("admits a waiting sender when it frees a slot", async () => {
+    const ch = new Channel<number>(1);
+    ch.trySend(1);
+    const sent = ch.send(2); // waits: the buffer is full
+    expect(ch.tryTake()).toBe(1);
+    expect(await sent).toBe(true);
+    expect(ch.tryTake()).toBe(2);
   });
 });

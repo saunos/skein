@@ -3,6 +3,13 @@ import { onAbort } from "./scope.ts";
 /** Returned by `Channel.take()` once nothing more will come: closed and drained, or aborted. */
 export const CLOSED: unique symbol = Symbol("closed");
 
+/**
+ * Returned by `Channel.tryTake()` when no value is there now, but the
+ * channel is still open. A symbol, not `undefined`, because `undefined` can
+ * be a value in the channel.
+ */
+export const EMPTY: unique symbol = Symbol("empty");
+
 /** Remove and return the oldest element of a Set (Sets iterate in insertion order). */
 function shift<T>(set: Set<T>): T | undefined {
   for (const first of set) {
@@ -73,8 +80,13 @@ export class Channel<T> implements Disposable, AsyncIterable<T> {
     return await promise;
   }
 
-  /** Dequeue the oldest value, waiting while empty. `CLOSED` once closed and drained, or if `signal` aborts. */
-  async take(signal?: AbortSignal): Promise<T | typeof CLOSED> {
+  /**
+   * Dequeue the oldest value without waiting.
+   *
+   * @returns The value; `CLOSED` if the channel is closed and drained; or
+   *   `EMPTY` if no value is there now and the channel is still open.
+   */
+  tryTake(): T | typeof CLOSED | typeof EMPTY {
     if (this.#buffer.length > 0) {
       const value = this.#buffer.shift() as T;
       // A slot just freed up: admit the longest-waiting sender.
@@ -85,7 +97,14 @@ export class Channel<T> implements Disposable, AsyncIterable<T> {
       }
       return value;
     }
-    if (this.#closed || signal?.aborted) return CLOSED;
+    return this.#closed ? CLOSED : EMPTY;
+  }
+
+  /** Dequeue the oldest value, waiting while empty. `CLOSED` once closed and drained, or if `signal` aborts. */
+  async take(signal?: AbortSignal): Promise<T | typeof CLOSED> {
+    const now = this.tryTake();
+    if (now !== EMPTY) return now;
+    if (signal?.aborted) return CLOSED;
 
     const { promise, resolve } = Promise.withResolvers<T | typeof CLOSED>();
     this.#takers.add(resolve);

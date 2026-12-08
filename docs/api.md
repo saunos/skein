@@ -117,18 +117,20 @@ Public exports from [`src/concurrency/index.ts`](../src/concurrency/index.ts).
 - `readonly settled: Promise<void>` — always resolves once the task ends (never rejects).
 - `[Symbol.asyncDispose](): Promise<void>` — cancels the task and awaits `settled`.
 
-### `Channel<T>` (`implements Disposable, AsyncIterable<T>`) & `CLOSED`
+### `Channel<T>` (`implements Disposable, AsyncIterable<T>`), `CLOSED` & `EMPTY`
 
 `new Channel<T>(capacity: number)` (throws `RangeError` if `capacity < 1`).
 
 | Member | Type / Signature | Description |
 | --- | --- | --- |
 | `CLOSED` | `unique symbol` | Sentinel returned by `take()` when closed and drained, or aborted. |
+| `EMPTY` | `unique symbol` | Sentinel returned by `tryTake()` when no value is there now and the channel is still open. |
 | `capacity` | `readonly number` | Maximum buffered items. |
 | `size` | `get size(): number` | Current number of buffered items. |
 | `closed` | `get closed(): boolean` | Whether `close()` has been called. |
 | `trySend(value)` | `(value: T) => boolean` | Non-blocking send; returns `false` if full or closed. |
 | `send(value, signal?)` | `(value: T, signal?: AbortSignal) => Promise<boolean>` | Waits for space; returns `false` if closed or `signal` aborts. |
+| `tryTake()` | `() => T \| typeof CLOSED \| typeof EMPTY` | Non-blocking take; returns `EMPTY` if open and empty, `CLOSED` if closed and drained. Admits a waiting sender when it frees a slot. |
 | `take(signal?)` | `(signal?: AbortSignal) => Promise<T \| typeof CLOSED>` | Waits for an item; returns `CLOSED` if closed+drained or aborted. |
 | `stream(signal?)` | `(signal?: AbortSignal) => AsyncGenerator<T, void, undefined>` | Async generator yielding items until closed+drained or aborted. |
 | `[Symbol.asyncIterator]()` | `() => AsyncIterator<T>` | Alias for `stream()`. |
