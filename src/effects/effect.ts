@@ -176,12 +176,33 @@ export type Settled =
  * wins, the work is abandoned. A later rejection of it is already handled
  * here (the `then` below), so it never becomes an unhandled rejection.
  * A thunk that throws synchronously counts as a rejection.
+ * If the thunk aborts the signal while it runs, the signal wins the race.
  */
 export function settleOrAbort(
   start: AwaitThunk,
   signal: AbortSignal,
 ): Promise<Settled> {
   if (signal.aborted) return Promise.resolve({ kind: "aborted" });
+
+  // Listen before `start` runs. `start` is user code, and it can abort the
+  // signal synchronously (directly, or through code that it calls). The
+  // `abort` event fires only once, so a listener that is added after that
+  // never runs, and a run whose work never settles would wait forever.
+  // A signal that cannot abort needs no listener.
+  let aborted: Promise<Settled> | undefined;
+  let onAbort: (() => void) | undefined;
+  if (signal !== NEVER_ABORTED) {
+    const race = Promise.withResolvers<Settled>();
+    aborted = race.promise;
+    onAbort = () => race.resolve({ kind: "aborted" });
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
+  // Remove the listener when the race ends, so a long-lived signal does
+  // not collect one listener for each await.
+  const stopListening = () => {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  };
+
   let work: Promise<Settled>;
   try {
     work = Promise.resolve(start(signal)).then(
@@ -189,18 +210,13 @@ export function settleOrAbort(
       (value) => ({ kind: "throw", value }),
     );
   } catch (value) {
+    stopListening();
     return Promise.resolve({ kind: "throw", value });
   }
-  // A signal that cannot abort needs no listener.
-  if (signal === NEVER_ABORTED) return work;
-  const { promise: aborted, resolve } = Promise.withResolvers<Settled>();
-  const onAbort = () => resolve({ kind: "aborted" });
-  signal.addEventListener("abort", onAbort, { once: true });
-  // Remove the listener when the race ends, so a long-lived signal does
-  // not collect one listener for each await.
-  return Promise.race([work, aborted]).finally(() =>
-    signal.removeEventListener("abort", onAbort),
-  );
+  if (!aborted) return work;
+  // If `start` aborted the signal, `aborted` is already resolved, and
+  // `work` needs at least one more microtask. So the abort wins the race.
+  return Promise.race([work, aborted]).finally(stopListening);
 }
 
 // ---------------------------------------------------------------------------

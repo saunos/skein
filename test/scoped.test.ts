@@ -148,6 +148,25 @@ describe("scoped: the resource stack", () => {
 });
 
 describe("scoped: failures and cancellation", () => {
+  test("an abort inside an await thunk of the body stops the run (regression)", async () => {
+    const log: string[] = [];
+    const controller = new AbortController();
+    const prog = scoped("test", function* () {
+      yield* spawn("sibling", waitForCancel("sibling", log));
+      // The thunk aborts the run synchronously, and its work never settles.
+      yield* promise(() => {
+        controller.abort("inside");
+        return new Promise<never>(() => {});
+      });
+    });
+    const error = await Promise.race([
+      prog.runAsyncWith({ signal: controller.signal }).catch((e) => e),
+      Bun.sleep(1000).then(() => new Error("did not settle within 1000 ms")),
+    ]);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(log).toEqual(["sibling stopped"]);
+  });
+
   test("a failing task cancels its siblings and the body; the run rejects with the task error, quickly", async () => {
     const log: string[] = [];
     const prog = scoped("test", function* () {

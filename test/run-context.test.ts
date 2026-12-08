@@ -93,10 +93,8 @@ describe("run context register", () => {
     const running = program(function* () {
       try {
         flags.push(getCurrentRun()!.shielded);
-        // Abort on a later tick. An abort inside the thunk itself is not
-        // seen (a known bug in `settleOrAbort`, outside of this test).
         yield* promise(() => {
-          setTimeout(() => controller.abort(), 0);
+          controller.abort();
           return new Promise(() => {});
         });
       } finally {
