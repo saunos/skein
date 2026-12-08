@@ -268,6 +268,32 @@ export type CancelOfHandler<H> = H extends (...args: never[]) => infer Ret
 
 const CAPTURE_HANDLERS_TAG = "skein/CaptureHandlers";
 const CANCEL_FRAME_TAG = "skein/CancelFrame";
+/**
+ * Internal effect that `perform` yields when the interrupt signal of the
+ * current slot has aborted. Its payload is that slot. The frame that owns
+ * the slot stops its program. A slot that no frame owns is the slot of the
+ * run itself, and the driver stops the run. User handlers never see it.
+ */
+const INTERRUPT_TAG = "skein/Interrupt";
+
+/**
+ * The interrupt signal that `perform` checks at each effect, and who owns
+ * it. Matching is by object identity, so each run and each frame makes its
+ * own slot object.
+ */
+interface InterruptSlot {
+  readonly signal: AbortSignal;
+}
+
+/**
+ * A frame that can be interrupted by its own signal (see
+ * `Program.interruptibleBy`). `onInterrupt` gives the value that the frame
+ * cancels its program with.
+ */
+interface InterruptSource {
+  readonly signal: AbortSignal;
+  readonly onInterrupt: () => unknown;
+}
 
 interface CancelFramePayload {
   readonly frame: symbol;
@@ -397,7 +423,35 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     private readonly boundArgs?: readonly unknown[],
     /** Captured outer handlers used as fallbacks underneath this program's handlers. */
     private readonly inherited?: HandlerEnv,
+    /** Set by `interruptibleBy`: a signal that stops this frame's program at any effect. */
+    private readonly interruptSource?: InterruptSource,
   ) {}
+
+  /**
+   * Make this frame stop its program at the next effect when `signal`
+   * aborts, and cancel it with the value that `onInterrupt` gives. The
+   * program unwinds as for a handler `cancel`: `finally` blocks run, and
+   * `catch` blocks do not.
+   *
+   * The check is active only while this frame runs its program forward
+   * (the main loop of `iterate`), not while the program unwinds, so
+   * cleanup is never stopped by this signal. It has no effect when the
+   * run uses `interruptAt: "await"`.
+   *
+   * `scoped` uses this so that a task failure stops a body that only does
+   * sync effects.
+   *
+   * @internal Not part of the public API.
+   */
+  interruptibleBy(
+    signal: AbortSignal,
+    onInterrupt: () => unknown,
+  ): Program<E, R, Args> {
+    return new Program(this.body, this.layers, this.boundArgs, this.inherited, {
+      signal,
+      onInterrupt,
+    });
+  }
 
   /** Append static entries, merging into the top layer when it is also static. */
   private withStaticEntries(
@@ -449,7 +503,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     const layers = this.withStaticEntries((m) =>
       m.set(def.tag, { async: false, fn: handler as AnySyncHandler }),
     );
-    return new Program(this.body, layers, this.boundArgs, this.inherited);
+    return new Program(
+      this.body,
+      layers,
+      this.boundArgs,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /**
@@ -475,7 +535,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     const layers = this.withStaticEntries((m) =>
       m.set(def.tag, { async: true, fn: handler as AnyAsyncHandler }),
     );
-    return new Program(this.body, layers, this.boundArgs, this.inherited);
+    return new Program(
+      this.body,
+      layers,
+      this.boundArgs,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /** Attach several synchronous handlers at once, keyed by effect tag. */
@@ -491,7 +557,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
         if (h) merged.set(tag, { async: false, fn: h as AnySyncHandler });
       }
     });
-    return new Program(this.body, layers, this.boundArgs, this.inherited);
+    return new Program(
+      this.body,
+      layers,
+      this.boundArgs,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /** Attach several async handlers at once, keyed by effect tag. */
@@ -508,7 +580,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
         if (h) merged.set(tag, { async: true, fn: h as AnyAsyncHandler });
       }
     });
-    return new Program(this.body, layers, this.boundArgs, this.inherited);
+    return new Program(
+      this.body,
+      layers,
+      this.boundArgs,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /**
@@ -529,7 +607,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       ...this.layers,
       { kind: "factory", async: false, make: makeHandlers as () => HandlerTable },
     ];
-    return new Program(this.body, layers, this.boundArgs, this.inherited);
+    return new Program(
+      this.body,
+      layers,
+      this.boundArgs,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /**
@@ -551,7 +635,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       ...this.layers,
       { kind: "factory", async: true, make: makeHandlers as () => HandlerTable },
     ];
-    return new Program(this.body, layers, this.boundArgs, this.inherited);
+    return new Program(
+      this.body,
+      layers,
+      this.boundArgs,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /**
@@ -559,7 +649,13 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * `yield*` (nesting) requires. Each iteration of the result is a fresh run.
    */
   with(...args: Args): Program<E, R, []> {
-    return new Program(this.body, this.layers, args, this.inherited);
+    return new Program(
+      this.body,
+      this.layers,
+      args,
+      this.inherited,
+      this.interruptSource,
+    );
   }
 
   /**
@@ -569,7 +665,8 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * every effect has a handler and none of them is async (`E` is `never`).
    */
   run(this: Program<never, R, Args>, ...args: Args): R {
-    const ctx: RunContext = { signal: NEVER_ABORTED, shielded: false };
+    // A sync run cannot be aborted and cannot give the event loop a turn.
+    const ctx = makeRunContext({ interruptAt: "await", yieldEvery: 0 });
     const it = this.iterate(args);
     let step = enterRun(ctx, () => it.next());
     while (!step.done && step.value.tag === CAPTURE_HANDLERS_TAG) {
@@ -600,9 +697,12 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
   /**
    * `runAsync` that can be cancelled with `options.signal`.
    *
-   * - Each await races the signal. If the signal aborts first, the driver
-   *   stops waiting and calls `return()` on the program, so its `finally`
-   *   blocks run. Then the promise rejects with `CancelledError`.
+   * - After the signal aborts, the run stops at the next effect that a
+   *   handler handles, or at the next await (see `RunOptions.interruptAt`).
+   *   Each await also races the signal: if the signal aborts first, the
+   *   driver stops waiting. The driver then calls `return()` on the
+   *   program, so its `finally` blocks run. Then the promise rejects with
+   *   `CancelledError`.
    * - Shielded cleanup: while the program unwinds, its awaits run to the end
    *   and are not raced. Their thunks get a signal that never aborts.
    * - If a `finally` block throws during that unwind, the promise rejects
@@ -618,9 +718,9 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     options: RunOptions,
     ...args: Args
   ): Promise<R> {
-    const signal = options.signal ?? NEVER_ABORTED;
+    const ctx = makeRunContext(options);
+    const { signal } = ctx;
     if (signal.aborted) throw new CancelledError(signal.reason);
-    const ctx: RunContext = { signal, shielded: false };
     const it = this.iterate(args);
     // Set when the driver stops the program. The run throws it after the unwind.
     let stopped: { error: unknown } | undefined;
@@ -654,6 +754,12 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       const eff = step.value;
       if (eff.tag === CAPTURE_HANDLERS_TAG) {
         step = advance(() => it.next(eff.payload));
+        continue;
+      }
+      if (eff.tag === INTERRUPT_TAG) {
+        // No frame owns the slot, so it is the slot of the run.
+        const { signal: interrupted } = eff.payload as InterruptSlot;
+        step = stop(new CancelledError(interrupted.reason));
         continue;
       }
       if (eff.tag !== Await.tag) {
@@ -696,16 +802,32 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     const handlers = this.resolveHandlers();
     const it = this.body(...(this.boundArgs ?? args));
     const frame = Symbol("frame");
+    // The interrupt slot of this frame for this run, if `interruptibleBy`
+    // gave it a signal. A new object for each run, because slots match by
+    // identity.
+    const slot: InterruptSlot | undefined = this.interruptSource && {
+      signal: this.interruptSource.signal,
+    };
+    // With a slot, move the program forward with our slot active, so that
+    // `perform` in the frames inside the program checks our signal. Only
+    // the main loop does this: `unwind` (cleanup) runs without our slot.
+    // Without a slot (most frames), call the iterator directly.
+    // Performance: this loop is hot. Do not put an arrow function here that
+    // captures `it` or `outcome`: the engine then allocates a scope object
+    // for each iteration, also when the arrow function is never created.
+    // That is why `stepInSlot` takes its values as arguments.
     let done = false;
     try {
-      let step = it.next();
+      let step = slot ? stepInSlot(slot, it, undefined) : it.next();
       while (!step.done) {
-        const outcome = yield* this.perform(step.value, frame, handlers);
+        const outcome = yield* this.perform(step.value, frame, handlers, slot);
         if (outcome.kind === "cancel") return outcome.value; // `finally` stops the program
-        step =
-          outcome.kind === "throw"
-            ? it.throw(outcome.value)
-            : it.next(outcome.value);
+        if (slot) step = stepInSlot(slot, it, outcome);
+        else
+          step =
+            outcome.kind === "throw"
+              ? it.throw(outcome.value)
+              : it.next(outcome.value);
       }
       done = true;
       return step.value;
@@ -715,7 +837,7 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
       // effects too (a cleanup that logs or awaits), so `return()` can give
       // back an effect instead of `done`. We keep handling effects with the
       // same handlers until the program is done, as in the main loop.
-      if (!done) yield* this.unwind(it, frame, handlers);
+      if (!done) yield* this.unwind(it, frame, handlers, slot);
     }
   }
 
@@ -729,18 +851,19 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     it: Generator<AnyEffect, unknown, unknown>,
     frame: symbol,
     handlers: ReadonlyMap<string, HandlerEntry>,
+    slot: InterruptSlot | undefined,
   ): Generator<AnyEffect, void, unknown> {
     let step = it.return(undefined);
     while (!step.done) {
       let outcome: Outcome;
       let yielded = true;
       try {
-        outcome = yield* this.perform(step.value, frame, handlers);
+        outcome = yield* this.perform(step.value, frame, handlers, slot);
         yielded = false;
       } finally {
         // If an outer driver stops us mid-perform (e.g. an unhandled effect in
         // a `finally` block), keep unwinding any outer `finally` blocks of `it`.
-        if (yielded) yield* this.unwind(it, frame, handlers);
+        if (yielded) yield* this.unwind(it, frame, handlers, slot);
       }
       if (outcome.kind === "cancel") step = it.return(undefined);
       else
@@ -757,11 +880,16 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
    * Returns what to do with the program next: give it a value (`next`),
    * throw an error into it (`throw`), or stop it (`cancel`). An effect that
    * has no handler here goes to the enclosing driver, and its answer comes back.
+   *
+   * `slot` is the interrupt slot of this frame (see `interruptibleBy`). An
+   * `skein/Interrupt` for that slot comes from a program inside this frame,
+   * and this frame then cancels its program.
    */
   private *perform(
     eff: AnyEffect,
     frame: symbol,
     handlers: ReadonlyMap<string, HandlerEntry>,
+    slot: InterruptSlot | undefined,
   ): Generator<AnyEffect, Outcome, unknown> {
     if (eff.tag === CAPTURE_HANDLERS_TAG) {
       const collected = eff.payload as Map<string, BoundHandler>;
@@ -783,7 +911,33 @@ export class Program<E extends AnyEffect, R, Args extends unknown[] = []> {
     }
     const local = handlers.get(eff.tag);
     const bound = local ? undefined : this.inherited?.get(eff.tag);
-    const entry = local ?? bound?.entry;
+    let entry = local ?? bound?.entry;
+    if (!entry) {
+      // `skein/Interrupt` for our own slot: stop our program. Any other
+      // `skein/Interrupt` is forwarded below, like any effect that has no
+      // handler here. Most frames have no slot, so for them this costs one
+      // test, also for every effect that they forward.
+      if (slot && eff.payload === slot && eff.tag === INTERRUPT_TAG)
+        return { kind: "cancel", value: this.interruptSource!.onInterrupt() };
+    } else if (eff.tag === INTERRUPT_TAG) {
+      // A user handler registered for the internal tag. Ignore it: only
+      // the owner of the slot may handle an interrupt.
+      entry = undefined;
+    }
+    // Interrupt point and preemption point. Only the frame that handles the
+    // effect does this, so each effect counts once, not once per frame that
+    // forwards it. Outside the `try`: this is not a handler failure.
+    // `checkpoint` is a plain function, not a generator, because it runs
+    // for every handled effect and nearly always has nothing to yield.
+    if (entry) {
+      const pending = checkpoint();
+      if (pending) {
+        yield pending;
+        // An interrupt is never resumed: its owner stops the program.
+        if (pending.tag === INTERRUPT_TAG)
+          throw new Error("unreachable: skein/Interrupt was resumed");
+      }
+    }
     let ctl: Control<unknown, unknown>;
     try {
       // Not ours: forward to the enclosing handler, pass its answer back.
@@ -871,6 +1025,38 @@ export interface RunContext {
    * `finally` blocks. Cleanup must then run to the end.
    */
   shielded: boolean;
+  /** Where the run checks for an interrupt (see `RunOptions.interruptAt`). */
+  readonly interruptAt: "await" | "effect";
+  /** Give the event loop a turn after this many handled effects. `0` means never. */
+  readonly yieldEvery: number;
+  /** Handled effects since the last turn that the run gave to the event loop. */
+  ops: number;
+  /** The slot of the run itself (with `signal`). The driver owns it. */
+  readonly root: InterruptSlot;
+  /**
+   * The interrupt slot that `perform` checks now. It is `root` unless a
+   * frame made by `interruptibleBy` steps its program, which puts the
+   * frame's own slot here (`stepInSlot`).
+   */
+  interrupt: InterruptSlot;
+}
+
+/** Make the context of a new run from its options. */
+function makeRunContext(options: RunOptions): RunContext {
+  const signal = options.signal ?? NEVER_ABORTED;
+  const yieldEvery = options.yieldEvery ?? 0;
+  if (!Number.isInteger(yieldEvery) || yieldEvery < 0)
+    throw new RangeError("yieldEvery must be an integer >= 0");
+  const root: InterruptSlot = { signal };
+  return {
+    signal,
+    shielded: false,
+    interruptAt: options.interruptAt ?? "effect",
+    yieldEvery,
+    ops: 0,
+    root,
+    interrupt: root,
+  };
 }
 
 /**
@@ -916,10 +1102,110 @@ function enterRun<T>(run: RunContext, step: () => T): T {
   }
 }
 
+/**
+ * Move `it` one step with `slot` as the interrupt slot of the current run,
+ * and restore the previous slot after, also when the step throws. Gives
+ * `outcome` to the program, or starts it when `outcome` is `undefined`.
+ * Outside of a run, just move `it`.
+ */
+function stepInSlot(
+  slot: InterruptSlot,
+  it: Generator<AnyEffect, unknown, unknown>,
+  outcome: Outcome | undefined,
+): IteratorResult<AnyEffect, unknown> {
+  // Keep the run object: a nested run inside the step changes `currentRun`
+  // and restores it, but the slot to restore belongs to this run.
+  const run = currentRun;
+  if (!run) return outcome ? resumeWith(it, outcome) : it.next();
+  const previous = run.interrupt;
+  run.interrupt = slot;
+  try {
+    return outcome ? resumeWith(it, outcome) : it.next();
+  } finally {
+    run.interrupt = previous;
+  }
+}
+
+/** Resolve after the event loop had one turn (timers and I/O callbacks can run). */
+const nextTurn = () =>
+  new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * The interrupt point and preemption point that `perform` runs before a
+ * handler handles an effect. Returns the effect that `perform` must yield
+ * first, or `undefined` (nearly always). Returns `undefined` outside of a
+ * run, or while the run is shielded (cleanup must run to the end).
+ *
+ * - Interrupt: with `interruptAt: "effect"`, if the signal of the current
+ *   slot has aborted, return `skein/Interrupt` with that slot. The owner of
+ *   the slot (a frame, or the driver) stops the program, so `perform` is
+ *   never resumed after it yields this. If the signal of the run itself has
+ *   aborted, the root slot wins over a frame slot: a stop of the whole run
+ *   must go to the driver, because only the driver shields the cleanup.
+ *   (A frame signal such as the one of `scoped` usually also aborts when
+ *   the run aborts, so the order of the checks matters.)
+ * - Preemption: with `yieldEvery > 0`, after that many handled effects,
+ *   return an `Await` of `nextTurn`, so that timers, I/O and other tasks
+ *   can run during a long run of sync effects.
+ */
+function checkpoint(): AnyEffect | undefined {
+  const run = currentRun;
+  if (!run || run.shielded) return undefined;
+  if (run.interruptAt === "effect") {
+    // `signal.aborted` is a native getter and this runs for each handled
+    // effect, so read as few as possible. Outside of a frame slot (the
+    // common case), `run.interrupt` is `run.root`: one read.
+    const current = run.interrupt;
+    let slot: InterruptSlot | undefined;
+    if (current === run.root) {
+      if (current.signal.aborted) slot = current;
+    } else if (run.signal.aborted) {
+      slot = run.root; // The stop of the run wins over the frame.
+    } else if (current.signal.aborted) {
+      slot = current;
+    }
+    if (slot) return { tag: INTERRUPT_TAG, payload: slot } as AnyEffect;
+  }
+  if (run.yieldEvery > 0 && ++run.ops >= run.yieldEvery) {
+    run.ops = 0;
+    return promise(nextTurn);
+  }
+  return undefined;
+}
+
+/** Give the program the outcome of an effect: its value, or its error. */
+function resumeWith(
+  it: Generator<AnyEffect, unknown, unknown>,
+  outcome: Outcome,
+): IteratorResult<AnyEffect, unknown> {
+  return outcome.kind === "throw"
+    ? it.throw(outcome.value)
+    : it.next(outcome.value);
+}
+
 /** Options of `runAsyncWith`. */
 export interface RunOptions {
   /** Aborting it cancels the run (see `runAsyncWith`). */
   readonly signal?: AbortSignal;
+  /**
+   * Where the run can stop after the signal aborts.
+   *
+   * - `"effect"` (default): at the next effect that a handler handles, and
+   *   at the next `Await`. A loop of sync effects stops at once.
+   * - `"await"`: only at the next `Await`. The code between two `Await`s
+   *   cannot be interrupted. This was the behavior before 0.2.0.
+   *
+   * In both modes, cleanup in `finally` blocks after a stop runs to the end.
+   * `scoped` and its tasks use the value of the run.
+   */
+  readonly interruptAt?: "await" | "effect";
+  /**
+   * Give the event loop a turn (`setImmediate`) after this many handled
+   * effects, so that timers, I/O and other tasks can run during a long run
+   * of sync effects. `0` (default) means never. Must be an integer >= 0.
+   * `scoped` and its tasks use the value of the run.
+   */
+  readonly yieldEvery?: number;
 }
 
 /** What `perform` tells the frame to do with its program next. */

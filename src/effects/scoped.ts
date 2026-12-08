@@ -45,6 +45,7 @@ import {
   catchExternalCancel,
   currentSignal,
   effect,
+  getCurrentRun,
   resume,
   settleOrAbort,
   withHandlerEnv,
@@ -56,6 +57,7 @@ import {
   type Effect,
   type HandlerEnv,
   type Handlers,
+  type RunOptions,
 } from "./effect.ts";
 import {
   CancelledError,
@@ -386,9 +388,18 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
         .handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>),
       env,
     );
+    // `interruptibleBy`: the awaitHandler sees a task failure only at an
+    // await. This makes the body also stop at its next sync effect, with
+    // the same result (INTERRUPTED). `interrupted = true` makes the cleanup
+    // awaits of the body shielded, as after an interrupt at an await.
     const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
       return yield* bodyProg;
-    }).handleAsync(Await, awaitHandler);
+    })
+      .handleAsync(Await, awaitHandler)
+      .interruptibleBy(interruptSignal, () => {
+        interrupted = true;
+        return INTERRUPTED;
+      });
 
     // Set if the body throws, so that a dispose error can carry it.
     let bodyFailure: { error: unknown } | undefined;
@@ -480,17 +491,24 @@ function scopeHandlers(
   env: HandlerEnv,
 ): Record<string, AnyHandlerFn> {
   return {
-    [SpawnDef.tag]: ({ name, program }: SpawnRequest<AnyEffect, unknown>) =>
-      resume(
-        scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
-      ),
+    [SpawnDef.tag]: ({ name, program }: SpawnRequest<AnyEffect, unknown>) => {
+      // Read the options now: this handler runs inside a step of the run
+      // that spawns. The task body starts later, on its own driver.
+      const options = inheritedRunOptions();
+      return resume(
+        scope.spawn(name, (task) =>
+          runTask(program, scope, env, { ...options, signal: task.signal }),
+        ),
+      );
+    },
     [UseDef.tag]: (resource: AsyncDisposable | Disposable | null | undefined) =>
       resume(scope.use(resource)),
     [DeferDef.tag]: (onDispose: () => PromiseLike<void> | void) => (
       scope.defer(onDispose),
       resume()
     ),
-    [ChildDef.tag]: (name: string) => resume(handleOf(scope.child(name), env)),
+    [ChildDef.tag]: (name: string) =>
+      resume(handleOf(scope.child(name), env, inheritedRunOptions())),
   };
 }
 
@@ -550,8 +568,22 @@ function acquireHandler(scope: Scope) {
   };
 }
 
+/** The run options that a task gets from the run that spawns it. */
+type InheritedRunOptions = Pick<RunOptions, "interruptAt" | "yieldEvery">;
+
 /**
- * Run a spawned program on its own driver, with the task's signal.
+ * Get the options of the run that executes the caller, for a task that the
+ * caller spawns. The options are run-wide: a task, also in a nested
+ * `scoped`, uses the values of the run. Outside of a run, the defaults.
+ */
+function inheritedRunOptions(): InheritedRunOptions {
+  const run = getCurrentRun();
+  return run ? { interruptAt: run.interruptAt, yieldEvery: run.yieldEvery } : {};
+}
+
+/**
+ * Run a spawned program on its own driver, with the task's signal and the
+ * options of the run that spawned it.
  *
  * The program is nested inside a wrapper with scope handlers and `env`, so
  * handlers that the program attached itself with `.handle()` run first, and
@@ -564,7 +596,7 @@ function runTask<R>(
   program: Program<AnyEffect, R, []>,
   scope: Scope,
   env: HandlerEnv,
-  signal: AbortSignal,
+  options: RunOptions,
 ): Promise<R> {
   const withScope = new Program<AnyEffect | AcquireEffect, R>(function* () {
     return yield* program;
@@ -573,7 +605,7 @@ function runTask<R>(
     .handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>);
   const root = catchExternalCancel(withHandlerEnv(withScope, env));
   return (root as unknown as Program<AwaitEffect, R | CancelToFrame>)
-    .runAsyncWith({ signal })
+    .runAsyncWith(options)
     .then((result) => {
       if (result instanceof CancelToFrame) throw result;
       return result;
@@ -581,7 +613,11 @@ function runTask<R>(
 }
 
 /** The `ScopeHandle` for a child scope: spawn and cancel, no dispose. */
-function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
+function handleOf(
+  scope: Scope,
+  env: HandlerEnv,
+  options: InheritedRunOptions,
+): ScopeHandle<AnyEffect> {
   function spawnInChild<R>(program: Program<AnyEffect, R, []>): Task<R>;
   function spawnInChild<R>(
     name: string,
@@ -597,7 +633,7 @@ function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
         ? (maybeProgram as Program<AnyEffect, R, []>)
         : nameOrProgram;
     return scope.spawn(name, (task) =>
-      runTask(program, scope, env, task.signal),
+      runTask(program, scope, env, { ...options, signal: task.signal }),
     );
   }
   return {

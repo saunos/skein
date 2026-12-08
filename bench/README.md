@@ -51,3 +51,30 @@ Bun 1.4.5, darwin/arm64.
   about 4 times slower than with 1 frame.
 - The channel pipeline does about 300k items per second. Each item costs
   two `Await`s (send and take) and the scope Await handler of the body.
+
+## After step 2 (interrupt at effects)
+
+Each handled effect now runs an interrupt check (and, with `yieldEvery`,
+a counter). Same machine as the baseline.
+
+| case                               | median ms | ops/s      |
+| ---------------------------------- | --------- | ---------- |
+| sync effect, run, depth 1          | 48.84     | 4,094,644  |
+| sync effect, run, depth 10         | 208.85    | 957,624    |
+| sync effect, runAsync, depth 1     | 57.82     | 3,459,125  |
+| sync effect, runAsync, depth 10    | 217.89    | 917,895    |
+| plain await (reference)            | 2.38      | 41,945,570 |
+| Await, no signal                   | 40.22     | 2,486,343  |
+| Await, with signal                 | 86.64     | 1,154,143  |
+| semaphore, plain await (reference) | 7.43      | 13,467,032 |
+| semaphore, Await, with signal      | 95.23     | 1,050,092  |
+| channel pipeline, scoped, 2 tasks  | 169.91    | 294,277    |
+
+- Sync effects through `runAsync` cost about 4% more (about 10 ns for
+  each handled effect: one read of `signal.aborted`). `run()` does not
+  check, because its signal never aborts.
+- Do not put an arrow function in the main loop of `iterate` that
+  captures `it` or `outcome`. A first version did, and it made sync
+  effects about 10% slower at depth 10, because the engine allocated a
+  scope object for each loop iteration.
+- Awaits, the semaphore and the pipeline are within run-to-run noise.

@@ -150,7 +150,8 @@ The parent `scoped` owns disposal of the child scope. Once the parent `scoped` f
 
 ## Failures, Interruption & Nested Scopes
 
-- **Task failure interrupts the body**: When any spawned task fails, `scope.signal` aborts immediately. The body's awaits (and any enclosing async handlers running in the body) race `AbortSignal.any([runSignal, scope.signal])`, so the body stops at its current or next await, runs its `finally` blocks shielded, unwinds the scope, and rejects with the task's error (not `CancelledError`).
+- **Task failure interrupts the body**: When any spawned task fails, `scope.signal` aborts immediately. The body's awaits (and any enclosing async handlers running in the body) race `AbortSignal.any([runSignal, scope.signal])`, and the body frame checks the same signal at each handled effect. So the body stops at its current await or its next effect, runs its `finally` blocks shielded, unwinds the scope, and rejects with the task's error (not `CancelledError`). With `interruptAt: "await"`, only awaits stop the body.
+- **Run options**: Spawned tasks (also in nested `scoped` blocks and through `child` handles) use the `interruptAt` and `yieldEvery` options of the run.
 - **Body failure + scope failure**: If the body threw error `B` and scope disposal also failed with error `S` (and `B !== S`), `scoped` throws `SuppressedError(S, B, ...)`. If the body was merely interrupted by the task failure, the task error `S` is thrown directly.
 - **Run cancellation**: Aborting the signal passed to `runAsyncWith({ signal })` cancels the `Scope` immediately (all tasks see the abort together), unwinds the scope via shielded disposal, and rejects with `CancelledError`.
 - **Nested `scoped`**: A `scoped` program nested via `yield* innerScoped` behaves like any other program—if `innerScoped` fails, its error is thrown at the outer `yield*` site where the outer body can `try`/`catch` it without necessarily failing the outer scope.

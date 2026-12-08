@@ -22,6 +22,30 @@ This document covers the cancellation semantics of `runAsyncWith`, shielded clea
    - Cleanup awaits and cleanup async handlers therefore **run to completion** (shielded) and receive a non-aborting `AbortSignal`.
 4. **Final rejection**: Once the generator finishes unwinding, `runAsyncWith` throws `stopped.error` (`CancelledError`).
 
+Step 2 is one of two interrupt points. The other one is at each handled effect, below. Both lead to the same step 3.
+
+### Interrupt Points (`interruptAt`)
+
+With `interruptAt: "effect"` (the default since 0.2.0), a run also stops at the next effect that a handler handles. With `interruptAt: "await"`, only step 2 above applies, and the code between two awaits cannot be interrupted.
+
+- **Where the check is**: `perform` calls `checkpoint()` before a handler handles an effect. Only the frame that handles the effect checks, so each effect is checked once, not once for each frame that forwards it.
+- **What it checks**: the signal of the current *interrupt slot* in the run context. Outside of a frame slot (see below), this is the slot of the run itself (`root`, with the run signal).
+- **What it does**: if the signal has aborted, `perform` yields the internal effect `skein/Interrupt` with the slot as payload. Every frame forwards it, except the frame that owns the slot. When the run's own slot gets to the driver, the driver does step 3 with `new CancelledError(signal.reason)`.
+- **No check while shielded**: while the driver unwinds (`shielded`), `checkpoint()` does nothing, so cleanup runs to the end.
+- **User handlers cannot catch it**: a handler that is registered for `skein/Interrupt` is ignored.
+
+#### Frame slots (`interruptibleBy`)
+
+A frame can have its own interrupt signal (internal `Program.interruptibleBy(signal, onInterrupt)`). While the frame moves its program forward (the main loop of `iterate`), it puts its own slot in the run context, and restores the previous slot after the step (`stepInSlot`). If the signal of that slot has aborted at a handled effect, the `skein/Interrupt` goes up to this frame, and the frame cancels its program with the value of `onInterrupt()`. This is the same as a handler `cancel`: `finally` blocks run, `catch` blocks do not. The frame does not put its slot in the run context while its program unwinds, so the cleanup is not checked against the frame signal.
+
+`scoped` uses a frame slot with `AbortSignal.any([runSignal, scope.signal])`, so that a task failure also stops a body that loops on sync effects. The cancel value is `INTERRUPTED`, the same as when the Await handler of the body sees the task failure.
+
+**The stop of the run wins.** A frame signal such as the one of `scoped` usually also aborts when the run aborts. If the run signal has aborted, `checkpoint()` uses the run's own slot, not the frame slot. Only the driver shields the cleanup, so a stop of the whole run must go to the driver.
+
+### Preemption (`yieldEvery`)
+
+With `yieldEvery: n`, `checkpoint()` counts handled effects in the run context. After `n` effects, `perform` first yields an internal `Await` of a promise that resolves on `setImmediate`. That gives timers, I/O callbacks and other tasks a turn during a long loop of sync effects. The count is run-wide, and spawned tasks get the value of the run.
+
 ### `SuppressedError` Rules
 
 Consistent with TC39 `DisposableStack` / `AsyncDisposableStack`, cleanup/secondary errors wrap the primary error in `SuppressedError(error, suppressed, message)`:
@@ -71,7 +95,7 @@ Key mechanics inside `src/effects/effect.ts`:
 
 Sync effects never reach the driver. Nested `Program` frames handle them in `perform`. So that `perform` and the program body can know which run drives them, the driver keeps a module-level register, `currentRun` (read with the internal `getCurrentRun()`).
 
-- `run` and `runAsyncWith` each make one `RunContext` (`signal`, `shielded`) for each run.
+- `run` and `runAsyncWith` each make one `RunContext` for each run: `signal`, `shielded`, `interruptAt`, `yieldEvery`, the effect count `ops`, the run's own interrupt slot `root`, and the current slot `interrupt`.
 - The driver sets the register before each `next()` / `throw()` / `return()` call on the program and restores the previous value after it, also when the call throws (`enterRun`).
 - This is correct because JS runs on one thread, and a generator runs only inside the call that resumes it. A run that starts inside another run (a sync `run()` in a handler, or a task that `spawn` starts) saves the outer value and restores it. Thus the register always holds the innermost run.
 - `shielded` becomes `true` when the driver stops the program. It stays `true` while the `finally` blocks run.

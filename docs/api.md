@@ -45,8 +45,18 @@ Exported as `type Program` from `@saunos/skein/effects` (construct via `program(
 | `.with(...args)` | Binds `Args`, returning `Program<E, R, []>` (required before nesting with `yield*` or passing to `spawn` when arguments are non-optional). |
 | `.run(...args)` | Requires `E = never`. Executes synchronously and returns `R`. Throws `UnhandledEffectError` if an effect escapes at runtime. |
 | `.runAsync(...args)` | Requires `E ⊆ AwaitEffect`. Executes asynchronously and returns `Promise<R>`. Equivalent to `runAsyncWith({}, ...args)`. |
-| `.runAsyncWith(options, ...args)` | Requires `E ⊆ AwaitEffect`. Options: `{ readonly signal?: AbortSignal }`. Races awaits against `signal`, shields `finally` cleanup, and rejects with `CancelledError` (or `SuppressedError` if cleanup also throws). |
+| `.runAsyncWith(options, ...args)` | Requires `E ⊆ AwaitEffect`. Options: see `RunOptions` below. Stops at the next effect after `signal` aborts, races awaits against `signal`, shields `finally` cleanup, and rejects with `CancelledError` (or `SuppressedError` if cleanup also throws). |
 | `[Symbol.iterator]()` | Available when `[] extends Args`. Allows nesting via `yield* subProgram`. |
+
+### `RunOptions`
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `signal?: AbortSignal` | none (never aborts) | Aborting it cancels the run. |
+| `interruptAt?: "await" \| "effect"` | `"effect"` | `"effect"`: the run stops at the next await or the next handled effect after the signal aborts. `"await"`: only at the next await (the behavior before 0.2.0). |
+| `yieldEvery?: number` | `0` | Give the event loop a turn (`setImmediate`) after this many handled effects. `0` means never. Must be an integer >= 0. Throws `RangeError` otherwise. |
+
+`scoped` tasks use the `interruptAt` and `yieldEvery` of the run. Cleanup after a stop runs to the end in both modes.
 
 ### Scope Effects
 
