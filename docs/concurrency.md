@@ -87,12 +87,36 @@ When a spawned task finishes early, the scope clears its reference to the `Task`
   - `err.suppressed` = first task failure
 - **Closed / cancelled scopes reject new work**: Calling `spawn` on a cancelled or closing scope throws immediately.
 
-## `Channel<T>` & `CLOSED`
+### Diagnostics: `snapshot()` and `formatSnapshot`
+
+`scope.snapshot()` returns a plain object tree of what runs in the scope now: the tasks that have not settled and the child scopes that have not finished their unwind, each in start order. A task is `"cancelling"` when its signal has aborted but it has not settled yet. `task.waitingOn` is a free text label that you can set, to show what the task waits on:
+
+```ts
+import { Scope, formatSnapshot, sleep } from "@saunos/skein/concurrency";
+
+await using server = new Scope("server");
+server.spawn("accept", async (task) => {
+  task.waitingOn = "socket accept";
+  await sleep(10_000, task.signal);
+});
+const conn = server.child("conn-42");
+conn.spawn("handler", (task) => sleep(10_000, task.signal));
+
+console.log(formatSnapshot(server.snapshot()));
+// scope "server" (open)
+// ├─ task "accept" running, waiting on socket accept
+// └─ scope "conn-42" (open)
+//    └─ task "handler" running
+```
+
+`console.log(scope)` shows the same text, because `Scope` implements `Symbol.for("nodejs.util.inspect.custom")`. The snapshot is a plain object, so you can also send it as JSON (for example, from a debug endpoint).
+
+## `Channel<T>`, `CLOSED` & `EMPTY`
 
 `Channel<T>` is a bounded async FIFO queue (Go-style channel) with backpressure and `AbortSignal` cancellation.
 
 ```ts
-import { CLOSED, Channel } from "@saunos/skein/concurrency";
+import { CLOSED, Channel, EMPTY } from "@saunos/skein/concurrency";
 
 using ch = new Channel<string>(4); // closes automatically at end of block
 
@@ -100,6 +124,7 @@ const ok = await ch.send("hello", signal); // waits if full; false if closed or 
 const pushed = ch.trySend("world");        // never waits; false if full or closed
 
 const item = await ch.take(signal);        // waits if empty; CLOSED if closed+drained or aborted
+const now = ch.tryTake();                  // never waits; EMPTY if open and empty
 if (item !== CLOSED) {
   console.log(item);
 }
@@ -165,11 +190,30 @@ await sub.next(signal); // 2: the subscriber gets only the newest value
 - **One reader per subscription**: Do not call `next()` again before the last call resolves. Make one subscription for each reader.
 - **Async iteration**: `for await (const v of sub)` and `sub.stream(signal)` read until `next()` returns `CLOSED`.
 
+## Time: `Clock`, `systemClock` & `TestClock`
+
+Code that waits for time can ask a `Clock` instead of calling `setTimeout` directly. Then a test can give a `TestClock` and move the time itself. A 5-minute timeout completes in a few milliseconds, and timers fire in a known order.
+
+- A `Scope` has a `clock`: `new Scope(name, { clock })`. The default is `systemClock`. Child scopes and tasks get the clock of their scope, and a task sees it as `task.clock`.
+- `TestClock.advance(ms)` fires the due timers in time order. After each timer it waits one event loop turn, so the woken code can set its next timer before the time moves on.
+- Only code that gets the clock sees the virtual time. Global `setTimeout`, and `sleep` below, stay real.
+
+```ts
+const clock = new TestClock();
+await using scope = new Scope("poller", { clock });
+const polls: number[] = [];
+scope.spawn("poll", async (task) => {
+  while (await task.clock.sleep(60_000, task.signal)) polls.push(clock.now());
+});
+await clock.advance(5 * 60_000);
+// polls: [60000, 120000, 180000, 240000, 300000]
+```
+
 ## `AbortSignal` & Resource Helpers
 
 ### `sleep(ms, signal?)`
 
-Waits `ms` milliseconds, or resolves immediately if `signal` aborts first. **Never rejects.**
+Waits `ms` milliseconds on `systemClock`, or resolves immediately if `signal` aborts first. **Never rejects.**
 
 - Resolves `true` if the full duration elapsed.
 - Resolves `false` if `signal` was already aborted or aborted before the timer fired (clearing the underlying timer).

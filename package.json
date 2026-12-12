@@ -30,6 +30,7 @@
     "test": "bun test",
     "typecheck": "tsc --noEmit",
     "example": "bun examples/basic.ts",
+    "bench": "bun bench/index.ts",
     "viz": "open visualizer/index.html"
   },
   "devDependencies": {

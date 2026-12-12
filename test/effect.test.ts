@@ -8,6 +8,7 @@ import {
   effect,
   program,
   resume,
+  settleOrAbort,
 } from "../src/effects/effect.ts";
 
 const Ask = effect("Ask")<string, number>();
@@ -483,6 +484,56 @@ describe("cancelling a run with an AbortSignal", () => {
       prog.runAsyncWith({ signal: AbortSignal.timeout(1) }),
     ).rejects.toBeInstanceOf(CancelledError);
     await Bun.sleep(20); // bun test fails the run on an unhandled rejection
+  });
+
+  /** Fail fast instead of waiting for the test timeout if `p` never settles. */
+  const settlesWithin = <T>(p: Promise<T>, ms = 1000) =>
+    Promise.race([
+      p,
+      Bun.sleep(ms).then(() => {
+        throw new Error(`did not settle within ${ms} ms`);
+      }),
+    ]);
+
+  test("an abort inside the thunk itself stops the run (regression)", async () => {
+    const order: string[] = [];
+    const controller = new AbortController();
+    const prog = program(function* () {
+      try {
+        // The thunk aborts synchronously, and its work never settles.
+        yield* promise(() => {
+          controller.abort("inside");
+          return new Promise<never>(() => {});
+        });
+        order.push("unreachable");
+      } finally {
+        order.push("finally");
+      }
+    });
+    const error = await settlesWithin(
+      prog.runAsyncWith({ signal: controller.signal }),
+    ).catch((e) => e);
+    expect(error).toBeInstanceOf(CancelledError);
+    expect(error.reason).toBe("inside");
+    expect(order).toEqual(["finally"]);
+  });
+
+  test("settleOrAbort: an abort inside the thunk wins over a value that is already there", async () => {
+    const controller = new AbortController();
+    const settled = await settleOrAbort(() => {
+      controller.abort();
+      return Promise.resolve(1);
+    }, controller.signal);
+    expect(settled).toEqual({ kind: "aborted" });
+  });
+
+  test("settleOrAbort: a thunk that throws synchronously still gives a throw", async () => {
+    const controller = new AbortController();
+    const boom = new Error("boom");
+    const settled = await settleOrAbort(() => {
+      throw boom;
+    }, controller.signal);
+    expect(settled).toEqual({ kind: "throw", value: boom });
   });
 
   test("without a signal, thunks get one that never aborts", async () => {

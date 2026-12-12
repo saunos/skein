@@ -43,8 +43,11 @@ import {
   cancelToFrame,
   captureHandlers,
   catchExternalCancel,
+  currentClock,
   currentSignal,
   effect,
+  getCurrentRun,
+  isPromiseLike,
   resume,
   settleOrAbort,
   withHandlerEnv,
@@ -56,12 +59,16 @@ import {
   type Effect,
   type HandlerEnv,
   type Handlers,
+  type RunOptions,
+  type Settled,
 } from "./effect.ts";
 import {
   CancelledError,
   Scope,
   onAbort,
+  type ScopeSnapshot,
   type Task,
+  type TaskHandle,
 } from "../concurrency/scope.ts";
 
 // ---------------------------------------------------------------------------
@@ -110,13 +117,21 @@ export interface ChildEffect<E extends AnyEffect = AnyEffect> extends Effect<
   ScopeHandle<E>
 > {}
 
+/** Get a snapshot of the enclosing scope, for diagnostics. */
+export type ScopeSnapshotEffect = Effect<
+  "skein/scope/snapshot",
+  void,
+  ScopeSnapshot
+>;
+
 /** Scope effects whose nested spawns and child handles are bounded to effects in `E` (plus Await and scope effects). */
 export type ScopeEffectOf<E extends AnyEffect = never> =
   | SpawnEffect<E | AwaitEffect | ScopeEffectOf<E>, any>
   | UseEffect<any>
   | AcquireEffect<any>
   | DeferEffect
-  | ChildEffect<E>;
+  | ChildEffect<E>
+  | ScopeSnapshotEffect;
 
 /** Any scope effect. */
 export type ScopeEffect = ScopeEffectOf<any>;
@@ -141,6 +156,8 @@ export interface ScopeHandle<E extends AnyEffect> {
     program: Program<E | AwaitEffect | ScopeEffectOf<E>, R, []>,
   ): Task<R>;
   cancel(reason?: unknown): void;
+  /** What runs in this scope now (see `Scope.snapshot`). Works also after the scope closed. */
+  snapshot(): ScopeSnapshot;
 }
 
 // Each helper is generic per call (as `promise` is), so each effect resumes
@@ -159,6 +176,7 @@ const DeferDef = effect("skein/scope/defer")<
   void
 >();
 const ChildDef = effect("skein/scope/child")<string, ScopeHandle<AnyEffect>>();
+const SnapshotDef = effect("skein/scope/snapshot")<void, ScopeSnapshot>();
 
 /**
  * Start `program` as a task of the enclosing scope, and get its `Task`.
@@ -190,7 +208,7 @@ export function spawn<E extends AnyEffect, R>(
 
 /** Wait for a task, and get its result. Rejects as the task does. */
 export function join<R>(task: Task<R>): AwaitEffect<R> {
-  return promise(() => task.result);
+  return promise(() => task.result, `skein/join(${JSON.stringify(task.name)})`);
 }
 
 /** Put `resource` on the stack of the scope, and get it back. The scope disposes it when it unwinds. */
@@ -253,6 +271,15 @@ export function child<E extends AnyEffect = never>(
   name: string,
 ): ChildEffect<E> {
   return ChildDef(name) as unknown as ChildEffect<E>;
+}
+
+/**
+ * Get a snapshot of the enclosing scope: its running tasks (with what each
+ * one waits on) and its child scopes. For diagnostics; give it to
+ * `formatSnapshot` from `@saunos/skein/concurrency` for a text tree.
+ */
+export function scopeSnapshot(): ScopeSnapshotEffect {
+  return SnapshotDef() as ScopeSnapshotEffect;
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +362,8 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     // The signal of the run. Inside an outer `scoped`, it is the signal that
     // the outer Await handler gives, so an outer interrupt reaches us too.
     const runSignal = yield* currentSignal();
-    const scope = new Scope(name);
+    // `currentClock` reads the run context: the clock of this run.
+    const scope = new Scope(name, { clock: yield* currentClock() });
     let interrupted = false;
     // Rule: a cancel of the run is a hard stop. All tasks see it at once.
     const stopOnRunAbort = onAbort(runSignal, () =>
@@ -349,23 +377,14 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
      * body: each await races `interruptSignal`, and if the signal wins, the
      * handler cancels the body with INTERRUPTED. The body then unwinds, and
      * its cleanup awaits come back here and run shielded.
+     *
+     * Not an `async` function: when the answer is known at once (a thunk
+     * that returns a plain value, or an aborted signal), it returns the
+     * `Control` synchronously, so the driver can take its fast path. An
+     * `async` function would always give a promise.
      */
-    const awaitHandler = async (
-      start: AwaitThunk,
-      outerSignal: AbortSignal,
-    ): Promise<Control<unknown, typeof INTERRUPTED>> => {
-      // Shielded cleanup: either we were interrupted by a task failure, or the
-      // outer driver is unwinding us (its signal is now NEVER_ABORTED/SHIELDED
-      // even though `runSignal` already aborted).
-      if (interrupted || (runSignal.aborted && !outerSignal.aborted)) {
-        interrupted = true;
-        return resume(await start(SHIELDED));
-      }
-      if (scope.signal.aborted) {
-        interrupted = true;
-        return cancel(INTERRUPTED);
-      }
-      const settled = await settleOrAbort(start, interruptSignal);
+    type AwaitControl = Control<unknown, typeof INTERRUPTED>;
+    const toControl = (settled: Settled): AwaitControl => {
       if (
         settled.kind === "aborted" ||
         (settled.kind === "throw" && settled.value instanceof CancelToFrame)
@@ -375,6 +394,29 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
       }
       if (settled.kind === "throw") throw settled.value;
       return resume(settled.value);
+    };
+    const awaitHandler = (
+      start: AwaitThunk,
+      outerSignal: AbortSignal,
+    ): AwaitControl | Promise<AwaitControl> => {
+      // Shielded cleanup: either we were interrupted by a task failure, or the
+      // outer driver is unwinding us (its signal is now NEVER_ABORTED/SHIELDED
+      // even though `runSignal` already aborted).
+      if (interrupted || (runSignal.aborted && !outerSignal.aborted)) {
+        interrupted = true;
+        const value = start(SHIELDED);
+        return isPromiseLike(value)
+          ? Promise.resolve(value).then((v) => resume(v))
+          : resume(value);
+      }
+      if (scope.signal.aborted) {
+        interrupted = true;
+        return cancel(INTERRUPTED);
+      }
+      const settled = settleOrAbort(start, interruptSignal);
+      return settled instanceof Promise
+        ? settled.then(toControl)
+        : toControl(settled);
     };
 
     // Layer `awaitHandler` outside `bodyProg` (which holds `env`) so that
@@ -386,9 +428,26 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
         .handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>),
       env,
     );
+    // `interruptibleBy`: the awaitHandler sees a task failure only at an
+    // await. This makes the body also stop at its next sync effect, with
+    // the same result (INTERRUPTED). `interrupted = true` makes the cleanup
+    // awaits of the body shielded, as after an interrupt at an await.
     const inner = new Program<AnyEffect | AwaitEffect, unknown>(function* () {
       return yield* bodyProg;
-    }).handleAsync(Await, awaitHandler);
+    })
+      .handleAsync(
+        Await,
+        // Cast: the public `AsyncHandler` type wants a promise, but the
+        // driver also accepts a `Control` that is returned synchronously.
+        awaitHandler as (
+          start: AwaitThunk,
+          signal: AbortSignal,
+        ) => Promise<AwaitControl>,
+      )
+      .interruptibleBy(interruptSignal, () => {
+        interrupted = true;
+        return INTERRUPTED;
+      });
 
     // Set if the body throws, so that a dispose error can carry it.
     let bodyFailure: { error: unknown } | undefined;
@@ -463,9 +522,10 @@ function* disposeShielded(scope: Scope) {
   );
   let outcome: Awaited<typeof disposing> | undefined;
   try {
-    outcome = yield* promise(() => disposing);
+    outcome = yield* promise(() => disposing, "skein/scope/dispose");
   } finally {
-    if (!outcome) outcome = yield* promise(() => disposing);
+    if (!outcome)
+      outcome = yield* promise(() => disposing, "skein/scope/dispose");
   }
   return outcome;
 }
@@ -480,17 +540,25 @@ function scopeHandlers(
   env: HandlerEnv,
 ): Record<string, AnyHandlerFn> {
   return {
-    [SpawnDef.tag]: ({ name, program }: SpawnRequest<AnyEffect, unknown>) =>
-      resume(
-        scope.spawn(name, (task) => runTask(program, scope, env, task.signal)),
-      ),
+    [SpawnDef.tag]: ({ name, program }: SpawnRequest<AnyEffect, unknown>) => {
+      // Read the options now: this handler runs inside a step of the run
+      // that spawns. The task body starts later, on its own driver.
+      const options = inheritedRunOptions();
+      return resume(
+        scope.spawn(name, (task) =>
+          runTask(program, scope, env, taskRunOptions(options, task)),
+        ),
+      );
+    },
     [UseDef.tag]: (resource: AsyncDisposable | Disposable | null | undefined) =>
       resume(scope.use(resource)),
     [DeferDef.tag]: (onDispose: () => PromiseLike<void> | void) => (
       scope.defer(onDispose),
       resume()
     ),
-    [ChildDef.tag]: (name: string) => resume(handleOf(scope.child(name), env)),
+    [ChildDef.tag]: (name: string) =>
+      resume(handleOf(scope.child(name), env, inheritedRunOptions())),
+    [SnapshotDef.tag]: () => resume(scope.snapshot()),
   };
 }
 
@@ -550,8 +618,45 @@ function acquireHandler(scope: Scope) {
   };
 }
 
+/** The run options that a task gets from the run that spawns it. */
+type InheritedRunOptions = Pick<
+  RunOptions,
+  "interruptAt" | "yieldEvery" | "clock"
+>;
+
 /**
- * Run a spawned program on its own driver, with the task's signal.
+ * The options of the run of one task: the inherited options, the signal of
+ * the task, and a hook that keeps `task.waitingOn` up to date for
+ * `Scope.snapshot`.
+ */
+function taskRunOptions(
+  options: InheritedRunOptions,
+  task: TaskHandle,
+): RunOptions {
+  return {
+    ...options,
+    signal: task.signal,
+    onSuspend: (label) => {
+      task.waitingOn = label;
+    },
+  };
+}
+
+/**
+ * Get the options of the run that executes the caller, for a task that the
+ * caller spawns. The options are run-wide: a task, also in a nested
+ * `scoped`, uses the values of the run. Outside of a run, the defaults.
+ */
+function inheritedRunOptions(): InheritedRunOptions {
+  const run = getCurrentRun();
+  return run
+    ? { interruptAt: run.interruptAt, yieldEvery: run.yieldEvery, clock: run.clock }
+    : {};
+}
+
+/**
+ * Run a spawned program on its own driver, with the task's signal and the
+ * options of the run that spawned it.
  *
  * The program is nested inside a wrapper with scope handlers and `env`, so
  * handlers that the program attached itself with `.handle()` run first, and
@@ -564,7 +669,7 @@ function runTask<R>(
   program: Program<AnyEffect, R, []>,
   scope: Scope,
   env: HandlerEnv,
-  signal: AbortSignal,
+  options: RunOptions,
 ): Promise<R> {
   const withScope = new Program<AnyEffect | AcquireEffect, R>(function* () {
     return yield* program;
@@ -573,7 +678,7 @@ function runTask<R>(
     .handleAll(scopeHandlers(scope, env) as Handlers<AnyEffect>);
   const root = catchExternalCancel(withHandlerEnv(withScope, env));
   return (root as unknown as Program<AwaitEffect, R | CancelToFrame>)
-    .runAsyncWith({ signal })
+    .runAsyncWith(options)
     .then((result) => {
       if (result instanceof CancelToFrame) throw result;
       return result;
@@ -581,7 +686,11 @@ function runTask<R>(
 }
 
 /** The `ScopeHandle` for a child scope: spawn and cancel, no dispose. */
-function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
+function handleOf(
+  scope: Scope,
+  env: HandlerEnv,
+  options: InheritedRunOptions,
+): ScopeHandle<AnyEffect> {
   function spawnInChild<R>(program: Program<AnyEffect, R, []>): Task<R>;
   function spawnInChild<R>(
     name: string,
@@ -597,12 +706,13 @@ function handleOf(scope: Scope, env: HandlerEnv): ScopeHandle<AnyEffect> {
         ? (maybeProgram as Program<AnyEffect, R, []>)
         : nameOrProgram;
     return scope.spawn(name, (task) =>
-      runTask(program, scope, env, task.signal),
+      runTask(program, scope, env, taskRunOptions(options, task)),
     );
   }
   return {
     name: scope.name,
     signal: scope.signal,
+    snapshot: () => scope.snapshot(),
     spawn: spawnInChild,
     cancel: (reason) => scope.cancel(reason),
   };

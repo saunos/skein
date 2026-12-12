@@ -116,8 +116,11 @@ const prog = program(function* () {
 await prog.runAsyncWith({ signal: AbortSignal.timeout(1000) }); // rejects with CancelledError on timeout
 ```
 
-- Each await races the signal. If the signal aborts first, the driver stops waiting, and calls `return()` on the program. Then the promise rejects with `CancelledError`. Its `reason` is the abort reason.
+- The run stops at the next effect after the signal aborts: at the next await, or at the next effect that a handler handles. A loop of sync effects thus stops at once. Each await also races the signal: if the signal aborts first, the driver stops waiting. In both cases the driver calls `return()` on the program, and the promise rejects with `CancelledError`. Its `reason` is the abort reason.
+- `interruptAt: "await"` keeps the behavior before 0.2.0: the run stops only at an await, and the code between two awaits cannot be interrupted.
+- `yieldEvery: n` gives the event loop a turn after every `n` handled effects, so that timers, I/O and other tasks can run during a long loop of sync effects. The default is `0` (never).
 - The thunk of `promise` gets the signal of the run, so the work can stop too. A thunk with no parameter also works.
+- A thunk can also return the value itself, not a promise, when the answer is already there (`sem.tryAcquire() ?? sem.acquire(signal)`). The program then resumes at once, without a microtask. See "Synchronous fast path" in `docs/effects.md`.
 - Cleanup is shielded. While the program unwinds, its awaits run to the end and are not raced. Their thunks get a signal that never aborts.
 - If a `finally` block throws during the unwind, the promise rejects with a `SuppressedError`: `error` is the cleanup error, `suppressed` is the `CancelledError`.
 - If the signal has already aborted, the body does not start.
@@ -203,7 +206,10 @@ The rules:
 - Effects of spawned programs (and `child<E>()` handles) bubble out into the result type of `scoped` alongside the body's own effects. Handlers attached with `.handle()` / `.handleAsync()` (or `.handleAll()` / `.handleAllAsync()`) on `scoped`—or on any enclosing `Program`—are shared with both the body and every spawned task (a spawned task's own handlers still run first). Async handlers receive the task's or scope's `AbortSignal`, so in-flight handler work is notified on cancellation.
 - If an enclosing handler returns `cancel(value)` inside a spawned task, the scope aborts and unwinds all siblings and resources, and the cancel routes cleanly back to the owning `.handle()` frame.
 - When the body ends, the scope unwinds its stack in reverse order, as a `Scope` does. A `scoped` program is therefore async: run it with `runAsync` or `runAsyncWith`.
-- If a task fails, the scope aborts. The body stops at its next await (including async handlers), its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).
+- If a task fails, the scope aborts. The body stops at its next await or its next handled effect, its cleanup runs (shielded), the scope unwinds, and the run fails with the error of the task (not with `CancelledError`).
+- Tasks use the `interruptAt`, `yieldEvery` and `clock` options of the run.
+- `yield* delay(ms)` waits on the clock of the run. Give `runAsyncWith({ clock: new TestClock() })` and call `clock.advance(ms)` to control time in tests.
+- `yield* scopeSnapshot()` (or `handle.snapshot()` on a `child` handle) shows the running tasks and what each one waits on. `formatSnapshot` makes a text tree of it, and `console.log(scope)` prints the same tree for a plain `Scope`.
 - A cancel of the run is a hard stop. All tasks see the abort at the same time. Then the scope unwinds, and the run rejects with `CancelledError`.
 - A task that ends with `CancelledError` after being cancelled is not a failure of the scope. A task that is stopped does not return a value: its `result` rejects with `CancelledError`.
 
