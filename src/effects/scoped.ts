@@ -43,6 +43,7 @@ import {
   cancelToFrame,
   captureHandlers,
   catchExternalCancel,
+  currentClock,
   currentSignal,
   effect,
   getCurrentRun,
@@ -361,7 +362,8 @@ export function scoped<E extends AnyEffect, R, Args extends unknown[] = []>(
     // The signal of the run. Inside an outer `scoped`, it is the signal that
     // the outer Await handler gives, so an outer interrupt reaches us too.
     const runSignal = yield* currentSignal();
-    const scope = new Scope(name);
+    // `currentClock` reads the run context: the clock of this run.
+    const scope = new Scope(name, { clock: yield* currentClock() });
     let interrupted = false;
     // Rule: a cancel of the run is a hard stop. All tasks see it at once.
     const stopOnRunAbort = onAbort(runSignal, () =>
@@ -617,7 +619,10 @@ function acquireHandler(scope: Scope) {
 }
 
 /** The run options that a task gets from the run that spawns it. */
-type InheritedRunOptions = Pick<RunOptions, "interruptAt" | "yieldEvery">;
+type InheritedRunOptions = Pick<
+  RunOptions,
+  "interruptAt" | "yieldEvery" | "clock"
+>;
 
 /**
  * The options of the run of one task: the inherited options, the signal of
@@ -644,7 +649,9 @@ function taskRunOptions(
  */
 function inheritedRunOptions(): InheritedRunOptions {
   const run = getCurrentRun();
-  return run ? { interruptAt: run.interruptAt, yieldEvery: run.yieldEvery } : {};
+  return run
+    ? { interruptAt: run.interruptAt, yieldEvery: run.yieldEvery, clock: run.clock }
+    : {};
 }
 
 /**

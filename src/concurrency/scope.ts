@@ -13,6 +13,8 @@
  * whatever it blocks on (`sleep`, `Channel.send/take`, `fetch`, ...).
  */
 
+import { type Clock, systemClock } from "./clock.ts";
+
 /**
  * Thrown when a run stops because its signal aborted. `reason` is the
  * abort reason of the signal.
@@ -42,21 +44,13 @@ export function onAbort(
 }
 
 /**
- * Wait `ms`, or less if `signal` aborts first. Never rejects.
+ * Wait `ms` on `systemClock`, or less if `signal` aborts first. Never rejects.
  * Resolves true if the full time passed, false if aborted.
+ * For code that a test must control, use `task.clock.sleep` (or
+ * `scope.clock.sleep`) instead.
  */
-export async function sleep(
-  ms: number,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (signal?.aborted) return false;
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const timer = setTimeout(resolve, ms, true);
-  using _ = onAbort(signal, () => {
-    clearTimeout(timer);
-    resolve(false);
-  });
-  return await promise;
+export function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  return systemClock.sleep(ms, signal);
 }
 
 /**
@@ -77,6 +71,8 @@ export function hold<K, V>(map: Map<K, V>, key: K, value: V): Disposable {
 export interface TaskHandle {
   readonly name: string;
   readonly signal: AbortSignal;
+  /** The clock of the scope of the task. Wait with `task.clock.sleep(ms, task.signal)`. */
+  readonly clock: Clock;
   cancel(reason?: unknown): void;
   /**
    * What the task waits on now, for diagnostics (`Scope.snapshot`). A free
@@ -105,6 +101,7 @@ export class Task<T> implements TaskHandle, AsyncDisposable {
     readonly name: string,
     parent: AbortSignal,
     body: (task: TaskHandle) => Promise<T>,
+    readonly clock: Clock = systemClock,
   ) {
     this.signal = AbortSignal.any([parent, this.#controller.signal]);
     // The async IIFE turns a synchronous throw in `body` into a rejection.
@@ -123,6 +120,14 @@ export class Task<T> implements TaskHandle, AsyncDisposable {
     this.cancel();
     await this.settled;
   }
+}
+
+/** Options of `new Scope(name, options)`. */
+export interface ScopeOptions {
+  /** The parent scope: it cancels this scope, and a failure here cancels it. */
+  readonly parent?: Scope;
+  /** The time source. Default: the clock of `parent`, else `systemClock`. */
+  readonly clock?: Clock;
 }
 
 /**
@@ -162,12 +167,22 @@ export class Scope implements AsyncDisposable {
   #failure: { error: unknown } | undefined;
   #closing = false;
   readonly signal: AbortSignal;
+  /** The time source of the scope. Its tasks and child scopes get the same clock. */
+  readonly clock: Clock;
 
+  /**
+   * `options` can also be the parent scope (the older form). Prefer
+   * `parent.child(name)` to make a child scope: it also puts the child on
+   * the stack of the parent.
+   */
   constructor(
     readonly name: string,
-    parent?: Scope,
+    options?: ScopeOptions | Scope,
   ) {
+    const { parent, clock } =
+      options instanceof Scope ? { parent: options, clock: undefined } : (options ?? {});
     this.#parent = parent;
+    this.clock = clock ?? parent?.clock ?? systemClock;
     this.signal = parent
       ? AbortSignal.any([parent.signal, this.#controller.signal])
       : this.#controller.signal;
@@ -210,7 +225,7 @@ export class Scope implements AsyncDisposable {
    */
   child(name: string): Scope {
     this.#assertOpen(`make child scope "${name}"`);
-    const child = new Scope(name, this);
+    const child = new Scope(name, { parent: this });
     this.#children.add(child);
     // Use #unwind, not dispose: a failure in the child already got to this
     // scope through #fail, so a rethrow here would report it two times.
@@ -229,7 +244,7 @@ export class Scope implements AsyncDisposable {
       throw new Error(
         `cannot spawn "${name}": scope "${this.name}" is cancelled`,
       );
-    const task = new Task(name, this.signal, body);
+    const task = new Task(name, this.signal, body, this.clock);
     // An AsyncDisposableStack cannot remove entries. So the stack entry holds
     // the task through this variable, and the variable is cleared when the task
     // settles. A scope that runs many short tasks then keeps only one small

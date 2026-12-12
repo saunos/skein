@@ -181,6 +181,21 @@ const server = scoped("server", function* () {
 
 `scopeSnapshot()` gives the snapshot of the scope that runs the program: the body or a task. `ScopeHandle.snapshot()` (from `child`) works from code that is not an effect, also after the scope closed. `formatSnapshot` comes from `@saunos/skein/concurrency`.
 
+## Controlling Time in Tests
+
+`yield* delay(ms)` waits on the clock of the run. Give a `TestClock` in `RunOptions.clock`, and the test moves the time with `advance`. `scoped` gives the clock of the run to its `Scope` and to every task, also in nested `scoped` programs. `yield* currentClock()` gives the clock to code that is not an effect.
+
+```ts
+const clock = new TestClock();
+const done = scoped(function* () {
+  const slow = yield* spawn("slow", program(function* () { yield* delay(300); return "slow"; }));
+  const fast = yield* spawn("fast", program(function* () { yield* delay(100); return "fast"; }));
+  return [yield* join(slow), yield* join(fast)];
+}).runAsyncWith({ clock });
+await clock.advance(300); // "fast" wakes at 100, "slow" at 300
+await done; // ["slow", "fast"]
+```
+
 ## Caveat: Recording Committed Work on Cancellation
 
 As demonstrated in [`examples/pipeline.ts`](../examples/pipeline.ts), when an abort and a promise resolution occur in the same tick, the abort can win the race. Code after `yield* promise(...)` will then not execute even though the underlying operation succeeded.

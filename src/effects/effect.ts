@@ -17,6 +17,7 @@
  * effects are still unhandled; `.run()` only type-checks once `E` is `never`.
  */
 
+import { type Clock, systemClock } from "../concurrency/clock.ts";
 import { CancelledError } from "../concurrency/scope.ts";
 
 /** Phantom brand carrying an effect's resume type; never set at runtime. */
@@ -188,6 +189,31 @@ function labelOf(eff: AnyEffect): string {
  */
 export function currentSignal(): AwaitEffect<AbortSignal> {
   return promise((signal) => signal);
+}
+
+/**
+ * Get the clock of the current run (`RunOptions.clock`), or `systemClock`
+ * outside of a run. Use it with `yield*`: `const clock = yield* currentClock()`.
+ *
+ * It is a generator function, not an effect: it reads the run context
+ * while the program steps, so it needs no handler and costs no await. It
+ * yields nothing.
+ */
+export function* currentClock(): Generator<never, Clock, unknown> {
+  return currentRun?.clock ?? systemClock;
+}
+
+/**
+ * Wait `ms` on the clock of the current run: `yield* delay(1000)`. With a
+ * `TestClock` in `RunOptions.clock`, the wait ends when the test moves the
+ * clock. An abort of the run stops the wait as any other await does.
+ *
+ * A generator function: it reads the clock when the program gets to it,
+ * so a task in `scoped` uses the clock of its own run.
+ */
+export function* delay(ms: number): Generator<AwaitEffect<boolean>, void, unknown> {
+  const clock = currentRun?.clock ?? systemClock;
+  yield* promise((signal) => clock.sleep(ms, signal), `skein/delay(${ms})`);
 }
 
 /**
@@ -1109,6 +1135,8 @@ export interface RunContext {
   readonly yieldEvery: number;
   /** Handled effects since the last turn that the run gave to the event loop. */
   ops: number;
+  /** The time source of the run (see `RunOptions.clock`). */
+  readonly clock: Clock;
   /** The slot of the run itself (with `signal`). The driver owns it. */
   readonly root: InterruptSlot;
   /**
@@ -1132,6 +1160,7 @@ function makeRunContext(options: RunOptions): RunContext {
     interruptAt: options.interruptAt ?? "effect",
     yieldEvery,
     ops: 0,
+    clock: options.clock ?? systemClock,
     root,
     interrupt: root,
   };
@@ -1307,6 +1336,13 @@ export interface RunOptions {
    * be cheap; its errors are ignored.
    */
   readonly onSuspend?: (label: string | undefined) => void;
+  /**
+   * The time source of the run. `delay` and `currentClock` use it, and
+   * `scoped` gives it to its `Scope`. Default: `systemClock`. Give a
+   * `TestClock` to control time in tests. `scoped` and its tasks use the
+   * value of the run.
+   */
+  readonly clock?: Clock;
 }
 
 /** What `perform` tells the frame to do with its program next. */
