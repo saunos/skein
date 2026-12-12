@@ -106,3 +106,37 @@ New cases: a thunk that returns a plain value, `tryAcquire` before
 - The pipeline with `trySend` / `tryTake`: 2.1 times faster.
 - Awaits of promises did not change: they still need the race and the
   microtask.
+
+## After steps 4 and 5 (clock, scope snapshot)
+
+All steps of the plan are done. Same machine.
+
+| case                               | median ms | ops/s      |
+| ---------------------------------- | --------- | ---------- |
+| sync effect, run, depth 1          | 49.35     | 4,052,699  |
+| sync effect, run, depth 10         | 213.18    | 938,163    |
+| sync effect, runAsync, depth 1     | 59.03     | 3,387,883  |
+| sync effect, runAsync, depth 10    | 219.97    | 909,229    |
+| plain await (reference)            | 2.48      | 40,334,095 |
+| Await, no signal                   | 42.41     | 2,358,157  |
+| Await, with signal                 | 89.94     | 1,111,839  |
+| Await, plain value, with signal    | 36.58     | 2,733,681  |
+| semaphore, plain await (reference) | 8.04      | 12,445,487 |
+| semaphore, Await, with signal      | 93.76     | 1,066,500  |
+| semaphore, tryAcquire fast path    | 39.45     | 2,535,087  |
+| channel pipeline, scoped, 2 tasks  | 173.74    | 287,779    |
+| channel pipeline, trySend/tryTake  | 81.34     | 614,713    |
+
+- Against step 3: no change. All differences are in the noise (about 2%).
+  The snapshot hook (`onSuspend`) and the clock field add no measurable
+  cost.
+- Against the baseline, the full plan:
+  - Sync effects cost 3 to 6% more. This is the interrupt check at each
+    handled effect (step 2).
+  - Awaits of promises and the semaphore with `acquire`: no change (0 to 2%).
+  - The pipeline in `scoped` costs about 5% more. The cost was already
+    there after step 3 (172.67 ms), so it does not come from the snapshot.
+    With `trySend` / `tryTake` the pipeline is 2.1 times faster than the
+    baseline pipeline.
+  - An await of a plain value is 2.4 times faster than an await of a
+    resolved promise with a signal.
